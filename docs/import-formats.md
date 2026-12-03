@@ -2,7 +2,7 @@
 
 ## Copper Gerbers
 
-Import the copper artwork and its matching drill file together. Select one artwork file for each physical layer, up to four layers. All selected files must share their fabrication origin. TraceMatrix flips the fabrication Y axis into its top view and adds a 2 mm margin around the combined artwork. Board dimensions initially follow these copper and drill extents.
+In Gerber mode, import the copper artwork and its matching drill file together. Select one artwork file per copper layer from a two- or four-layer board. If you import only the outside layers of a four-layer board, choose a four-layer physical stack explicitly. All selected files must share their fabrication origin. TraceMatrix flips the fabrication Y axis into its top view and adds a 2 mm margin around the combined artwork. Board dimensions initially follow these copper and drill extents.
 
 Standard RS-274X coordinates, inch and metric units, circular and rectangular draws, arcs, regions, circular, rectangular, obround and regular polygon flashes, aperture holes, and common aperture macros are supported. Transformed flashes support translation, rotation, mirroring and scaling. Arcs and circular boundaries are approximated by short line segments when polygon geometry is required. Simple circular tracks and untransformed standard pads retain their dimensions as editable objects. The importer preserves X2 object net names when available.
 
@@ -20,7 +20,7 @@ The drill diameter models the conducting barrel's contact boundary. Surrounding 
 
 ## Board photographs and scans
 
-Choose PNG, JPEG or WebP images for the top and bottom sides. Set their physical width from a known board dimension, align their positions and mirror a bottom photograph into the top viewing orientation. Tracing follows the saved width, height, offset, rotation about the image center and horizontal mirroring.
+In Photos mode, choose PNG, JPEG or WebP images for the front and back. Set their physical width from a known board dimension and mirror a back photograph into the top viewing orientation. Use **Align landmarks** to mark two corresponding holes or fiducials on each photo in the same order. The tool calculates the scale, rotation and offset of the back image. Use **Back image blend** to check alignment, or select a reference to adjust its transform manually. Tracing follows the saved width, height, offset, rotation about the image center and horizontal mirroring.
 
 Image estimation thresholds pixel luminance and extracts connected copper-colored regions. The inverse threshold selects bright copper. Transparent pixels stay empty, small isolated specks are filtered, and enclosed clearances remain holes. The longest image edge is reduced to 1,600 pixels for estimation. Image quality, reflections, solder mask and covered tracks can change the result. Check estimated islands visually, delete unwanted regions and add any missing connections or through vias.
 

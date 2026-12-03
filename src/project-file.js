@@ -1,3 +1,6 @@
+import {photoRanges} from './photo-adjustments.js';
+import {photoWarp} from './photo-projection.js';
+
 // Project files contain data only. Rebuild records from their supported fields;
 // imported objects never supply DOM attributes, prototypes, or network targets.
 const COPPER = ['top','inner1','inner2','bottom'];
@@ -74,7 +77,7 @@ function object(o,layers) {
   record(o,'Board object');
   const type=choice(o.type,['track','pad','via','pour','component'],'board object type');
   const out={id:id(o.id),type,layer:choice(o.layer,type==='via'?['all']:layers,'object layer')};
-  optional(o,out,['netName'],(v,k)=>text(v,k,true));
+  optional(o,out,['netName','note'],(v,k)=>text(v,k,true));
   optional(o,out,['sourceTemplateId'],id);
   optional(o,out,['demoTint'],bool);
   switch(type) {
@@ -82,7 +85,10 @@ function object(o,layers) {
       out.points=list(o.points,'Track',2).map(point);
       out.width=positive(o.width,'Track width');
       break;
-    case 'pad': Object.assign(out,padFields(o)); break;
+    case 'pad':
+      Object.assign(out,padFields(o));
+      optional(o,out,['testPoint'],bool);
+      break;
     case 'via':
       Object.assign(out,xy(o),{diameter:positive(o.diameter,'Via diameter'),drill:positive(o.drill,'Drill')});
       // An imported plated wall can have zero annular width in the drill file.
@@ -179,6 +185,17 @@ function imageSrc(src) {
   need(staticSvg(svg),'Template SVG must contain only static shapes.');
   return src;
 }
+function photoTransformFields(o,out){
+  optional(o,out,['rotation'],number);
+  optional(o,out,['mirrorX','mirrorY'],bool);
+  for(const [key,{label,min,max}] of Object.entries(photoWarp)){
+    if(o[key]===undefined)continue;
+    const value=number(o[key],label);
+    need(value>=min && value<=max,`${label} must be between ${min} and ${max}.`);
+    out[key]=value;
+  }
+}
+
 function template(o,layers) {
   record(o,'Template');
   const layer=choice(o.layer,layers,'template layer');
@@ -187,7 +204,25 @@ function template(o,layers) {
   if(o.kind!==undefined) out.kind=choice(o.kind,['image','gerber'],'template type');
   if(o.kind!=='gerber') need(['top','bottom'].includes(layer),'Images must use an outside layer.');
   optional(o,out,['mirrorX','visible','invert'],bool);
-  if(o.kind!=='gerber')optional(o,out,['rotation'],number);
+  if(o.kind!=='gerber'){
+    photoTransformFields(o,out);
+    if(o.placementOrigin!==undefined){
+      const origin=record(o.placementOrigin,'Original photo placement');
+      out.placementOrigin={...xy(origin),width:positive(origin.width,'Original image width'),height:positive(origin.height,'Original image height')};
+      photoTransformFields(origin,out.placementOrigin);
+    }
+    if(o.adjustments!==undefined){
+      const settings=record(o.adjustments,'Image adjustments');
+      out.adjustments={};
+      for(const [key,{label,min,max}] of Object.entries(photoRanges)){
+        if(settings[key]===undefined)continue;
+        const value=number(settings[key],label);
+        need(value>=min && value<=max,`${label} must be between ${min}% and ${max}%.`);
+        out.adjustments[key]=value;
+      }
+      optional(settings,out.adjustments,['invert','grayscale'],bool);
+    }
+  }
   optional(o,out,['sourceWidth','sourceHeight','minPixels'],positive);
   if(o.threshold!==undefined) {
     out.threshold=number(o.threshold,'Threshold');
@@ -225,6 +260,11 @@ function cleanProject(data) {
   distinct(out.objects.filter(o=>o.type==='component'),'ref','Component references');
   distinct(out.templates,'id','Template IDs');
   optional(data,out,['id','demoId'],id);
+  if(data.sourceMode!==undefined) out.sourceMode=choice(data.sourceMode,['photo','gerber'],'source mode');
+  if(data.notes!==undefined) {
+    need(typeof data.notes==='string' && data.notes.length<=12000 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(data.notes),'Notes must be plain text and at most 12,000 characters.');
+    out.notes=data.notes;
+  }
   optional(data,out,['description'],(v,k)=>text(v,k,true));
   return out;
 }

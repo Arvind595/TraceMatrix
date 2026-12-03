@@ -5,6 +5,29 @@ import {parseProject,serializeProject} from '../src/project-file.js';
 import {getDemo,DEMO_LIST} from '../src/demos.js';
 import {gerberTemplate} from '../src/imports.js';
 
+test('round trips workbench source mode, notes and a test point',async()=>{
+  const project = getDemo('led-driver');
+  project.sourceMode='gerber';
+  project.notes='Check the output.\nCompare to the supply.';
+  project.objects.push({id:'tp-output',type:'pad',layer:'top',x:10,y:11,w:1,h:1,shape:'circle',testPoint:true,note:'Output probe'});
+  const restored = parseProject(await serializeProject(project));
+  assert.equal(restored.sourceMode,'gerber');
+  assert.equal(restored.notes,project.notes);
+  assert.deepEqual(restored.objects.at(-1),project.objects.at(-1));
+});
+
+test('photo settings round trip per side and reject invalid adjustments',async()=>{
+  const project=getDemo('photo-breakout');
+  project.templates[0].adjustments={brightness:142,contrast:118};
+  project.templates[1].adjustments={saturation:0,invert:true};
+  const image='data:image/png;base64,AA==';
+  const restored=parseProject(await serializeProject(project,async()=>image));
+  assert.deepEqual(restored.templates.map(t=>t.adjustments),project.templates.map(t=>t.adjustments));
+  assert.equal(restored.templates[1].mirrorX,true);
+  restored.templates[0].adjustments.brightness=201;
+  assert.throws(()=>parseProject(JSON.stringify(restored)),/Brightness must be between 0% and 200%/);
+});
+
 const base=()=>({version:1,name:'Board <A>',width:20,height:10,layers:[{id:'top',name:'Top copper',color:'#dfb'},{id:'bottom',name:'Bottom copper',color:'#096344'}],objects:[],holes:[],silk:[],templates:[]});
 const copper=()=>({id:'f1',type:'pour',layer:'top',netName:'RX<1>',contours:[[[0,0],[0,3],[3,3]],[[1,1],[1,1.5],[1.5,1.5]]]});
 const photo=src=>({id:'picture-1',layer:'top',x:1,y:2,width:12,height:8,src,kind:'image',name:'Front board',opacity:.72,mirrorX:false});

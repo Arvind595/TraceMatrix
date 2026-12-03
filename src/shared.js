@@ -2,7 +2,7 @@ import {icon} from './icons.js';
 export const $ = (s,root=document)=>root.querySelector(s);
 export const esc = s=>String(s??'').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'})[c]);
 export const num = v=>Number(Number(v).toFixed(2));
-export const uid=()=>crypto.randomUUID();
+export const uid=()=>globalThis.crypto?.randomUUID?.() ?? `board-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 export const layerDefs=[
   {id:'top',name:'Top copper',color:'#d4be74'}, {id:'inner1',name:'Inner 1',color:'#9a88cc'},
   {id:'inner2',name:'Inner 2',color:'#75a2cb'}, {id:'bottom',name:'Bottom copper',color:'#62afa2'}
@@ -11,7 +11,7 @@ export function blank(name='Untitled board',count=2,width=80,height=50){
   return {version:1,id:uid(),name,width,height,layers:layerDefs.filter(l=>count===4 || ['top','bottom'].includes(l.id)).map(l=>({...l,visible:true})),objects:[],templates:[],silk:[],holes:[]};
 }
 export const button=(action,label,symbol,cls='btn')=>`<button type="button" class="${cls}" data-action="${action}">${symbol?icon(symbol):''}${esc(label)}</button>`;
-export const choice=(action,symbol,label,desc,data='')=>`<button class="choice" data-action="${action}" ${data}>${icon(symbol,20)}<span><strong>${esc(label)}</strong><small>${esc(desc)}</small></span>${icon('chevron-right')}</button>`;
+export const choice=(action,symbol,label,desc,data='')=>`<button type="button" class="choice" data-action="${action}" ${data}>${icon(symbol,20)}<span><strong>${esc(label)}</strong><small>${esc(desc)}</small></span></button>`;
 export const field=(name,label,value,type='text',attrs='')=>`<label class="field"><span>${esc(label)}</span><input name="${name}" type="${type}" value="${esc(value)}" ${attrs}></label>`;
 export const numeric=(name,label,value,min='any',step='any')=>field(name,label,Number(Number(value).toFixed(6)),'number',`step="${step}" ${min==='any'?'':'min="'+min+'"'} required`);
 export const opts=(pairs,current)=>pairs.map(([value,label])=>`<option value="${esc(value)}" ${value===current?'selected':''}>${esc(label)}</option>`).join('');

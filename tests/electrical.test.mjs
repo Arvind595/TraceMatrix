@@ -105,3 +105,15 @@ test('diode pin numbers preserve conventional cathode identity with reordered fo
   d.pins.reverse();
   assert.match(exportKiCad(project(d)),/\(name "K" [^\n]+\(number "1"/);
 });
+
+test('standard symbol geometry follows the resistor preference in SVG and KiCad',()=>{
+  const resistor=project(makeComponent('resistor',0,0));
+  assert.match(schematicSVG(resistor),/-1\.77,-0\.89/);
+  assert.match(schematicSVG(resistor,undefined,{resistorStyle:'iec'}),/-2\.54,0\.95 2\.54,0\.95/);
+  assert.match(exportKiCad(resistor),/\(xy -1\.77 0\.89\)/);
+  assert.match(exportKiCad(resistor,undefined,{resistorStyle:'iec'}),/\(xy -2\.54 -0\.95\) \(xy 2\.54 -0\.95\)/);
+  const parts=project(makeComponent('inductor',3,0),makeComponent('transistor',8,0));
+  assert.match(schematicSVG(parts),/A0\.635 0\.635/);
+  assert.match(schematicSVG(parts),/r="2\.35"/);
+  assert.equal((exportKiCad(parts).match(/\(arc \(start /g)??[]).length,4);
+});

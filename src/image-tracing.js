@@ -1,4 +1,6 @@
 import {objectId,positive,objectPolygons,pourObjects,transformPoly} from './import-geometry.js';
+import {photoLuminance} from './photo-adjustments.js';
+import {photoProjection} from './photo-projection.js';
 
 function loadImage(src) {
   return new Promise((resolve,reject)=>{
@@ -16,8 +18,9 @@ function loadImage(src) {
 export async function readBoardImage(file,{layer='top',width=80,x=0,y=0,mirrorX=false}={}) {
   if (!['top','bottom'].includes(layer)) throw new Error('Board images can be assigned to the top or bottom layer.');
   const ext=file.name?.split('.').pop().toLowerCase();
-  const mime=file.type || ({jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp'})[ext];
-  if (!['image/png','image/jpeg','image/webp'].includes(mime)) throw new Error('Choose a PNG, JPEG or WebP board image.');
+  const formats=['image/png','image/jpeg','image/webp'];
+  const mime=formats.includes(file.type)?file.type:({jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp'})[ext];
+  if (!mime) throw new Error('Choose a PNG, JPEG or WebP board image.');
   positive(width,'physical image width');
   const src=await new Promise((resolve,reject)=>{
     const reader=new FileReader();
@@ -43,13 +46,10 @@ export function traceMask(mask,w,h,template,{minPixels=6}={}) {
   const filled=new Uint8Array(mask), queue=new Int32Array(total), edges=new Uint8Array(stride*(h+1));
   const steps=[1,stride,-1,-stride], objects=[];
   let totalVertices=0, ignored=0;
-  const scaleX=positive(template.width,'image width')/w, scaleY=positive(template.height,'image height')/h;
-  const angle=(template.rotation??0)*Math.PI/180,cos=Math.cos(angle),sin=Math.sin(angle);
-  const cx=template.width/2,cy=template.height/2;
-  const mapPoint=([x,y])=>{
-    const dx=(template.mirrorX?w-x:x)*scaleX-cx,dy=y*scaleY-cy;
-    return [(template.x??0)+cx+dx*cos-dy*sin,(template.y??0)+cy+dx*sin+dy*cos];
-  };
+  positive(template.width,'image width');
+  positive(template.height,'image height');
+  const projection=photoProjection(template);
+  const mapPoint=([x,y])=>projection.point(x/w,y/h);
   for (let seed=0;seed<total;seed++) {
     if (filled[seed]!==1) continue;
     let size=1;
@@ -134,8 +134,9 @@ export async function estimateImage(template,{threshold=128,invert=false,minPixe
   if (!context) throw new Error('Image processing requires a browser with Canvas support.');
   context.drawImage(image,0,0,w,h);
   const rgba=context.getImageData(0,0,w,h).data, mask=new Uint8Array(w*h);
+  const luminance=photoLuminance(template.adjustments);
   for (let i=0;i<mask.length;i++) {
-    const j=i*4, value=0.2126*rgba[j]+0.7152*rgba[j+1]+0.0722*rgba[j+2];
+    const j=i*4, value=luminance(rgba[j],rgba[j+1],rgba[j+2]);
     mask[i]=rgba[j+3]>=128 && (invert ? value>=threshold : value<=threshold) ? 1 : 0;
   }
   const result=traceMask(mask,w,h,template,{minPixels});

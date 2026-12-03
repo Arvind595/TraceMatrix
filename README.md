@@ -1,63 +1,54 @@
 # TraceMatrix
 
-TraceMatrix is a browser-based workbench for reconstructing PCB connectivity from fabrication artwork or board photos. Import a board, trace and clean up its copper, place component pins, then inspect the resulting nets and export an editable KiCad schematic.
-
-![TraceMatrix editing the four-layer sensor interface demo](docs/workspace.png)
+TraceMatrix is a browser workbench for reconstructing PCB connectivity. Choose **Photos** to align and trace board images, or choose **Gerber** to import fabrication artwork and plated drills. Both modes use the same editor, connectivity graph, and export tools.
 
 ## Run locally
 
-With Node.js 18 or later, run the following from this repository.
+With Node.js 18 or later, start the server from this checkout.
 
 ```sh
 npm start
 ```
 
-Open **http://127.0.0.1:4173/**. The server listens on the loopback interface. Set the `PORT` environment variable to choose another port. The app also works on a standard static HTTP server. Fonts, demos and geometry libraries are bundled, so local use works offline. Opening `index.html` directly with a `file://` URL can prevent browsers from loading its JavaScript modules.
+Open [the local workbench](http://127.0.0.1:4173/). Set `PORT` to use another port. The app also runs on a static HTTP server, including GitHub Pages. Fonts, demos, and geometry libraries are bundled.
 
-Projects autosave in IndexedDB for the current browser and site origin. **Export → TraceMatrix project** downloads a portable JSON backup with the templates and editable geometry. **Import files** restores it as a separate project. Board files are processed on the device.
+Projects autosave in IndexedDB for the current browser and origin. **Export → TraceMatrix project** creates a portable backup with editable copper, reference graphics, and notes. Import that backup to open a separate project. Board files are processed on the device.
 
-## Reconstruct a board
+## Photos mode
 
-1. **Choose the source.** For Gerbers, extract the archive, select the copper and matching plated drill files together, then map the layers. Choose editable artwork or reference graphics. For a two-sided board, import front and back PNG, JPEG or WebP images, enter their physical width and mirror the back image into the top view.
-2. **Align references.** Select an image in the layer stack and set its physical width, X/Y offset, rotation and opacity. Register both sides against the same holes or fiducials. Start with photos taken perpendicular to the board.
-3. **Estimate and refine copper.** Auto trace detects connected pixel regions using a brightness threshold. Preview the estimate before applying it. Drag vertices to refine the boundaries, draw missing tracks, or select **Cut copper area** and outline a false bridge. Complete drawings with Enter or a double-click. Undo and redo are available throughout an editing session.
-4. **Identify parts and through connections.** Place generic resistors, capacitors, diodes, LEDs, inductors, NPN transistors, headers or ICs. Set the reference and value. **Edit pin layout** lets you rotate the footprint, align individual pads and mark through-hole pins. ICs and connectors support 1–128 pins. Place through vias where plating connects layers.
-5. **Review and export.** Name copper or individual component pins in the inspector. The netlist follows physical contact, layer by layer. Selecting a net highlights its members on the PCB. Equal labels on disconnected copper and conflicting labels on touching copper produce review notes. Schematic exports use generic symbols, wire stubs and matching net labels.
+1. Select **Photos → Load photos** and choose one or two PNG, JPEG, or WebP files. Assign front and back, set a known physical width, and mirror the back image into the front view.
+2. Choose **Align landmarks**. Mark two holes or fiducials on the front photo, then mark the same two in order on the back photo. Compare the result with the **Back image blend** slider. Select a reference to adjust offset, scale, rotation, mirroring, or opacity manually.
+3. Open **Image adjustments** in the left sidebar. Drag the photo against the grid or enter its X and Y position, width, and rotation. Brightness, contrast, saturation, inversion, and opacity update live on the board. Select **Show other photos** to compare sides, then **Apply** to save. Use **Auto trace** to estimate copper from the adjusted photo. **Projects → Photo breakout** opens a bundled example.
+
+## Gerber mode
+
+1. Select **Gerber → Load Gerbers** and choose the extracted copper and plated Excellon files together.
+2. Confirm the assignment for each file and the physical two- or four-layer stack. Import the copper as editable geometry, or keep it as reference graphics you can convert later.
+3. For a complete example, select **Load sample artwork** from the import dialog. The bundled four-layer set imports as a single GND net. [Supported formats](docs/import-formats.md) · [Example fabrication files](examples/gerber/README.md)
+
+## Annotate and export
+
+Use the drawing rail to add traces, pads, through vias, pours, footprints, and test points. Traces can snap to pads and pins on the active layer. Press Enter or double-click to finish a trace or pour. Select any object to edit its properties or use **Edit pin layout** to position footprint pads. The Measure tool reports the distance between two points in millimeters.
+
+The **Nets** inspector and **Netlist** view show which copper and pins are connected. Select a net to highlight it on the board. The app reports disconnected objects with matching labels and touching copper with conflicting labels. Gerber files describe fabrication geometry, so add component identities and pin assignments before relying on the generated schematic.
+
+Open **Settings** to set grid visibility, snapping, and resistor notation. The schematic preview, SVG, and KiCad export use the same symbols. Resistors use an ANSI zigzag by default, with an IEC rectangle option.
 
 | Export | Contents |
 | --- | --- |
-| `.tracematrix.json` | Portable, editable board project and embedded references |
-| `.kicad_sch` | Standalone KiCad schematic with embedded symbol definitions |
+| `.tracematrix.json` | Editable project and embedded references |
+| `.kicad_sch` | KiCad schematic with embedded symbols and net labels |
 | `.xml` | KiCad XML netlist with component references and pin membership |
 | `.svg` | Scalable schematic drawing |
+| `.csv` | Component references, values, types, and pin counts |
 
-## Examples
-
-- **Sensor interface** opens a four-layer board with 24 components and 31 nets. Hide the outer layers to inspect the two inner planes and their via clearances.
-- **LED driver** is a three-component circuit. Follow the supply through the resistor and LED, then inspect its three nets in the schematic.
-- **Photo breakout** includes two synthetic board scans and connector footprints. Auto trace each side separately, review the copper and compare the pin connections.
-- **Four-layer through link** is a downloadable fabrication fixture in the repository. Import its five files together to reproduce one GND net. [Example files and expected result](examples/gerber/README.md)
-
-## Publish on GitHub Pages
-
-Create a GitHub repository named **TraceMatrix**. In **Settings → Pages → Build and deployment**, select **GitHub Actions** as the publishing source. For a new remote repository, replace `YOUR-ACCOUNT` below with its owner and push the local `main` branch.
-
-```sh
-git remote add origin https://github.com/YOUR-ACCOUNT/TraceMatrix.git
-git push -u origin main
-```
-
-The included workflow tests pull requests. Pushes to `main` also package the site and deploy it. The deployment job reports the published URL, usually `https://YOUR-ACCOUNT.github.io/TraceMatrix/`. All application assets use relative paths. [Pages workflow](.github/workflows/pages.yml) · [GitHub Pages publishing settings](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
-
-## Maintain and verify
+## Verify and build
 
 ```sh
 npm test
 npm run build
 ```
 
-The build writes a deployable static site to `dist/`. Both commands use Node’s standard library and require no package installation. The test suites cover fabrication parsing, image contour extraction, copper contacts, disconnected islands, clearance holes, project round trips, footprint geometry and exports.
+The build writes the static site to `dist/`. Both commands use Node’s standard library and require no package installation. The included workflow tests pull requests and builds and publishes pushes to `main` when GitHub Pages is configured to publish from GitHub Actions. [Pages workflow](.github/workflows/pages.yml)
 
-Gerber artwork supplies copper geometry. Schematic reconstruction also requires component identities and pin assignments. Image tracing estimates visible copper, so masked, hidden or reflective traces need inspection. The supported stack has up to four copper layers and full-through vias. The importer documents its handling of polarity, aperture macros, drills and unsupported commands. [Supported import formats](docs/import-formats.md)
-
-Bundled third-party software and font licenses are included with the corresponding files. [Polygon clipping](src/vendor/polygon-clipping.LICENSE.md) · [Geist](assets/fonts/Geist-OFL.txt) · [JetBrains Mono](assets/fonts/Mono-OFL.txt)
+Bundled licenses are available for [polygon clipping](src/vendor/polygon-clipping.LICENSE.md), [Geist](assets/fonts/Geist-OFL.txt), [JetBrains Mono](assets/fonts/Mono-OFL.txt), and [Google Material Symbols](assets/fonts/Material-Symbols-LICENSE.txt).

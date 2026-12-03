@@ -54,8 +54,8 @@ const xml=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const qs=s=>'"'+String(s??'').replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/[\r\n\t]/g,' ')+'"';
 const num=n=>Number(n.toFixed(5));
 
-function symbolFor(comp) {
-  let pins=[], lines=[];
+function symbolFor(comp, resistorStyle) {
+  const pins=[], lines=[], arcs=[], circles=[];
   const ordered=[...(comp.pins || [])].sort((a,b)=>String(a.number).localeCompare(String(b.number),'en',{numeric:true}));
   const numbers=ordered.map(p=>String(p.number));
   const add=(...points)=>lines.push(points);
@@ -76,11 +76,14 @@ function symbolFor(comp) {
       add([-.55,-1.2],[.55,-1.2],[.55,1.2],[-.55,1.2],[-.55,-1.2]);
     } else if (kind==='resistor' || kind==='fuse') {
       if (kind==='fuse') add([-2.54,0],[2.54,0]);
-      add([-2.54,-0.95],[2.54,-0.95],[2.54,0.95],[-2.54,0.95],[-2.54,-0.95]);
+      if (kind==='resistor' && resistorStyle!=='iec') {
+        add([-2.54,0],[-2.12,0],[-1.77,.89],[-1.06,-.89],[-.35,.89],[.35,-.89],[1.06,.89],[1.77,-.89],[2.12,0],[2.54,0]);
+      } else add([-2.54,-.95],[2.54,-.95],[2.54,.95],[-2.54,.95],[-2.54,-.95]);
     } else if (kind==='inductor') {
-      const coil=[];
-      for (let i=0;i<=32;i++) coil.push([-2.54 + i*5.08/32,Math.abs(Math.sin(i*Math.PI/8))*1.12]);
-      add(...coil);
+      for(let i=0;i<4;i++){
+        const x=-2.54+i*1.27;
+        arcs.push([[x,0],[x+.635,.635],[x+1.27,0]]);
+      }
     } else {
       // Generic diode uses conventional pin 1 = K, pin 2 = A.
       pins[0].name='K'; pins[1].name='A';
@@ -99,29 +102,30 @@ function symbolFor(comp) {
     pin(0,-5.08,0,-1,3.81,'B'); pin(1,5.08,2.54,1,2.54,'C'); pin(2,5.08,-2.54,1,2.54,'E');
     add([-1.27,-1.8],[-1.27,1.8]);
     add([-1.27,.45],[2.54,2.54]); add([-1.27,-.45],[2.54,-2.54]);
-    add([1.05,-2.21],[2.54,-2.54],[1.66,-1.34]);
+    add([.55,-2.1],[1.7,-2.08],[1.07,-1.16]);
+    circles.push([.05,0,2.35]);
   } else {
     const single=kind==='connector', left=single?numbers.length:Math.ceil(numbers.length/2);
     const halfHeight=Math.max(2.54,left*1.27+0.6);
-    add([-3.81,-halfHeight],[3.81,-halfHeight],[3.81,halfHeight],[-3.81,halfHeight],[-3.81,-halfHeight]);
+    const edge=single?1.6:3.81;
+    add([-edge,-halfHeight],[edge,-halfHeight],[edge,halfHeight],[-edge,halfHeight],[-edge,-halfHeight]);
     numbers.forEach((n,i)=>{
       const side=i<left?-1:1;
       const row=side<0?i:numbers.length-1-i;
       const y=(Math.floor((left-1)/2)-row)*2.54;
-      pin(i,side*6.35,y,side,2.54,ordered[i].name || n);
-      if (single) add([-1.0,y-.28],[-.45,y-.28],[-.45,y+.28],[-1,y+.28],[-1,y-.28]);
+      pin(i,side*6.35,y,side,single?5.45:2.54,ordered[i].name || '~');
+      if (single) add([-.9,y-.28],[.9,y-.28],[.9,y+.28],[-.9,y+.28],[-.9,y-.28]);
     });
   }
-  let halfHeight=0;
-  for (const line of lines) for (const p of line) halfHeight=Math.max(halfHeight,Math.abs(p[1]));
-  return {pins,lines,halfHeight,passive,showNames:!passive && !transistor};
+  const halfHeight=Math.max(0,...lines.concat(arcs).flat().map(([,y])=>Math.abs(y)),...circles.map(([,y,r])=>Math.abs(y)+r),...pins.map(p=>Math.abs(p.y)));
+  return {pins,lines,arcs,circles,halfHeight,hideNumbers:passive,showNames:!passive && !transistor && kind!=='connector'};
 }
 
-function layout(project, graph) {
+function layout(project, graph, resistorStyle) {
   const parts=project.objects.filter(o=>o.type==='component');
   const nets=new Map(graph.nets.map(n=>[n.id,n]));
   const items=parts.map(comp=>{
-    const glyph=symbolFor(comp);
+    const glyph=symbolFor(comp,resistorStyle);
     const connections=glyph.pins.map(pin=>nets.get(graph.byObject[comp.id+':'+pin.number])?.name || '');
     return {comp,glyph,connections};
   });
@@ -143,28 +147,52 @@ function layout(project, graph) {
 function svgText(x,y,content,size,color,anchor='middle',bold=false) {
   return '<text x="'+num(x)+'" y="'+num(y)+'" text-anchor="'+anchor+'" font-family="Arial, sans-serif" font-size="'+size+'" font-weight="'+(bold?'600':'400')+'" fill="'+color+'">'+xml(content)+'</text>';
 }
-export function schematicSVG(project,graph=buildConnectivity(project)) {
-  const {items,width,height}=layout(project,graph);
-  const out=['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+num(width)+' '+num(height)+'" role="img" aria-label="Reconstructed circuit schematic">'];
-  out.push('<rect width="100%" height="100%" fill="#f5f9f7"/>');
-  out.push(svgText(5.08,6.35,project.name || 'Circuit schematic',2.65,'#243d38','start',true));
-  out.push(svgText(5.08,10.4,items.length+' components · '+graph.nets.length+' copper nets',1.9,'#536c66','start'));
-  if (!items.length) out.push(svgText(width/2,height/2+4,'Place a footprint to add its schematic symbol.',2.5,'#536c66'));
+function symbolArtwork(glyph) {
+  const lines=glyph.lines.map(line=>`<polyline points="${line.map(([x,y])=>`${num(x)},${num(-y)}`).join(' ')}"/>`);
+  const arcs=glyph.arcs.map(([[x,y],,[endX,endY]])=>{
+    const r=num((endX-x)/2);
+    return `<path d="M${num(x)} ${num(-y)} A${r} ${r} 0 0 1 ${num(endX)} ${num(-endY)}"/>`;
+  });
+  const circles=glyph.circles.map(([x,y,r])=>`<circle cx="${x}" cy="${-y}" r="${r}"/>`);
+  return [...lines,...arcs,...circles].join('');
+}
+
+export function symbolPreview(kind, resistorStyle) {
+  const count=kind==='transistor'?3:kind==='ic'?4:2;
+  const pins=Array.from({length:count},(_,i)=>({number:String(i+1)}));
+  const glyph=symbolFor({kind,pins},resistorStyle);
+  const leads=glyph.pins.map(p=>`<path d="M${p.x} ${-p.y} H${num(p.x-p.side*p.length)}"/>`).join('');
+  return `<svg class="symbol-preview" viewBox="-7 -5 14 10" aria-hidden="true" fill="none" stroke="currentColor" stroke-width=".4" stroke-linejoin="round">${symbolArtwork(glyph)}${leads}</svg>`;
+}
+
+export function schematicSVG(project,graph=buildConnectivity(project),{resistorStyle='ansi',interactive=false,selectedId,selectedNet}={}) {
+  const {items,width,height}=layout(project,graph,resistorStyle);
+  const out=[`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${num(width)} ${num(height)}" role="${interactive?'group':'img'}" aria-label="Reconstructed circuit schematic">`];
+  const ink='#17212d', annotation='#35485d', wire='#245945';
+  out.push('<rect width="100%" height="100%" fill="white"/>');
+  out.push(svgText(5.08,6.35,project.name || 'Circuit schematic',2.65,ink,'start',true));
+  if (!items.length) out.push(svgText(width/2,height/2+4,'Place a footprint to add its schematic symbol.',2.5,annotation));
   for (const {comp,glyph,connections,x,y} of items) {
-    out.push(svgText(x,y-glyph.halfHeight-4.2,comp.ref,2.3,'#243d38','middle',true));
-    out.push(svgText(x,y-glyph.halfHeight-1.45,comp.value,1.75,'#657773'));
-    for (const line of glyph.lines) {
-      const points=line.map(([dx,dy])=>num(x+dx)+','+num(y-dy)).join(' ');
-      out.push('<polyline points="'+points+'" fill="none" stroke="#37534b" stroke-width=".32" stroke-linejoin="round"/>');
+    if(interactive){
+      out.push(`<g class="schematic-item${selectedId===comp.id?' active':''}" data-action="select-object" data-id="${xml(comp.id)}" tabindex="0" role="button" aria-label="Inspect ${xml(comp.ref)}">
+        <rect class="schematic-hit" x="${x-8}" y="${y-glyph.halfHeight-6}" width="16" height="${2*glyph.halfHeight+8}" rx=".6" fill="transparent"/>`);
     }
+    out.push(svgText(x,y-glyph.halfHeight-4.2,comp.ref,2.3,ink,'middle',true));
+    out.push(svgText(x,y-glyph.halfHeight-1.45,comp.value,1.75,annotation));
+    out.push(`<g transform="translate(${x} ${y})" fill="none" stroke="${ink}" stroke-width=".254" stroke-linejoin="round">${symbolArtwork(glyph)}</g>`);
     glyph.pins.forEach((p,i)=>{
       const px=x+p.x, py=y-p.y, end=px+p.side*3.81;
-      out.push('<path d="M'+num(px-p.side*p.length)+' '+num(py)+' H'+num(px)+'" fill="none" stroke="#37534b" stroke-width=".26"/>');
-      out.push('<path d="M'+num(px)+' '+num(py)+' H'+num(end)+'" fill="none" stroke="#288a67" stroke-width=".27"/>');
-      out.push('<circle cx="'+num(end)+'" cy="'+num(py)+'" r=".34" fill="#288a67"/>');
-      out.push(svgText(end+p.side*.75,py+.55,connections[i],1.65,'#186b52',p.side<0?'end':'start'));
-      out.push(svgText(px-p.side*0.8,py-.45,p.number,1.1,'#62746e'));
+      const inner=px-p.side*p.length;
+      out.push(`<path d="M${num(inner)} ${num(py)} H${num(px)}" fill="none" stroke="${ink}" stroke-width=".254"/>`);
+      if(connections[i]){
+        const selected=connections[i]===selectedNet, netColor=selected?'#075fba':wire;
+        out.push(`<path d="M${num(px)} ${num(py)} H${num(end)}" fill="none" stroke="${netColor}" stroke-width="${selected?.45:.254}"/>`);
+        out.push(svgText(end+p.side*.45,py-.48,connections[i],1.65,netColor,p.side<0?'end':'start',selected));
+      }
+      if(!glyph.hideNumbers)out.push(svgText((px+inner)/2,py-.38,p.number,1.05,annotation));
+      if(glyph.showNames && p.name!=='~')out.push(svgText(inner-p.side*.4,py+.37,p.name,1.0,ink,p.side<0?'start':'end'));
     });
+    if(interactive)out.push('</g>');
   }
   out.push('</svg>');
   return out.join('\n');
@@ -179,11 +207,18 @@ function property(key,value,x,y,id) {
 function librarySymbol(id,comp,glyph) {
   const entry=id.split(':')[1];
   const out=['(symbol '+qs(id),'(pin_names (offset 0.7)'+(glyph.showNames?'':' hide')+')','(in_bom yes) (on_board yes)'];
+  if(glyph.hideNumbers)out.push('(pin_numbers hide)');
   out.push(property('Reference',kinds.get(comp.kind)?.prefix||'U',0,glyph.halfHeight+4.3,0));
   out.push(property('Value',entry,0,glyph.halfHeight+1.76,1));
   out.push('(symbol '+qs(entry+'_0_1'));
   for (const line of glyph.lines) {
     out.push('(polyline (pts '+line.map(([x,y])=>'(xy '+num(x)+' '+num(y)+')').join(' ')+') '+stroke+' (fill (type none)))');
+  }
+  for (const [[x,y],[mx,my],[ex,ey]] of glyph.arcs) {
+    out.push(`(arc (start ${num(x)} ${num(y)}) (mid ${num(mx)} ${num(my)}) (end ${num(ex)} ${num(ey)}) ${stroke} (fill (type none)))`);
+  }
+  for (const [x,y,r] of glyph.circles) {
+    out.push(`(circle (center ${x} ${y}) (radius ${r}) ${stroke} (fill (type none)))`);
   }
   out.push(') (symbol '+qs(entry+'_1_1'));
   for(const p of glyph.pins) out.push('(pin passive line (at '+num(p.x)+' '+num(p.y)+' '+(p.side<0?0:180)+') (length '+num(p.length)+') (name '+qs(p.name)+' '+effects(1)+') (number '+qs(p.number)+' '+effects(1)+'))');
@@ -191,8 +226,8 @@ function librarySymbol(id,comp,glyph) {
   return out.join('\n');
 }
 
-export function exportKiCad(project, graph=buildConnectivity(project)) {
-  const {items,width,height}=layout(project,graph);
+export function exportKiCad(project, graph=buildConnectivity(project), {resistorStyle='ansi'}={}) {
+  const {items,width,height}=layout(project,graph,resistorStyle);
   const sheet=uuid(), title=project.name || 'TraceMatrix', libs=new Map(), declarations=[];
   const out=['(kicad_sch (version 20230121) (generator tracematrix)','(uuid '+sheet+')',
     width<285 && height<188?'(paper "A4")':'(paper "User" '+Math.ceil(width+15)+' '+Math.ceil(height+25)+')',

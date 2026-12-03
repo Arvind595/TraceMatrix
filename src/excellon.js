@@ -30,8 +30,8 @@ export function parseDrill(text,name,layerCount) {
       if (line.includes('ABSOLUTE')) relative=false;
       if (line.includes('FILEFUNCTION')) {
         if (restrictedDrill.test(line)) throw new Error('The drill header identifies a non-through or non-plated file.');
-        const span=line.match(/FILEFUNCTION,PLATED,(\d+),(\d+)(?:,([^,\s*]+))?/);
-        if (span && (+span[1]!==1 || (span[3]!=='PTH' && +span[2]!==layerCount))) throw new Error('The drill file specifies a partial layer span.');
+        const span=line.match(/FILEFUNCTION,(?:PLATED|MIXEDPLATING),(\d+),(\d+)/);
+        if (span && (+span[1]!==1 || +span[2]!==layerCount)) throw new Error('The drill file specifies a partial layer span for the selected stack.');
       }
       if (line.includes('APERFUNCTION') || line.startsWith(';TYPE=')) excludeTool=restrictedDrill.test(line);
       if (/;\s*#@!\s*TD(?:\s|$)/.test(line)) excludeTool=false;

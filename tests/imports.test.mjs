@@ -5,6 +5,8 @@ import {parseGerber} from '../src/gerber.js';
 import {parseDrill} from '../src/excellon.js';
 import {traceMask} from '../src/image-tracing.js';
 import {buildConnectivity} from '../src/copper.js';
+import {alignPhoto,assignPhotoSides} from '../src/photo-alignment.js';
+import {adjustedPhoto,photoFilter,photoLuminance,photoSettings} from '../src/photo-adjustments.js';
 
 const head='%FSLAX24Y24*%\n%MOMM*%\n';
 const flash=head+'%ADD10C,2*%\nD10*X120000Y240000D03*M02*';
@@ -75,6 +77,60 @@ test('supports XNC fixed formats and rejects unknown spans and unsupported Gerbe
   assert.equal(guessLayer('device-F_Cu.gbr'),'top');
   assert.equal(guessLayer('board-In2_Cu.gbr'),'inner2');
   assert.equal(guessLayer('device-NPTH.drl'),null);
+});
+
+test('checks plated drill spans against the physical stack even when one inner file is omitted',async()=>{
+  const copper=['top','inner1','bottom'].map(layer=>({layer,text:flash}));
+  const thru={layer:'drill',name:'board-L1-L4.drl',text:'; #@! TF.FileFunction,Plated,1,4,PTH\n'+drill};
+  const imported=await importGerbers([...copper,thru]);
+  assert.equal(imported.layerCount,4);
+  assert.equal(imported.objects.at(-1).layer,'all');
+
+  const partial={...thru,name:'board.drl',text:thru.text.replace('1,4,PTH','1,2,PTH')};
+  await assert.rejects(importGerbers([...copper,partial]),/partial layer span/);
+  await assert.rejects(importGerbers(copper,{layerCount:2}),/four-layer stack/);
+  const outside=await importGerbers([...copper.filter(item=>item.layer!=='inner1'),thru],{layerCount:4});
+  assert.equal(outside.layerCount,4);
+});
+
+test('assigns named front and back photos independently of their order',()=>{
+  const front={name:'demo-front.png'}, back={name:'demo-back.png'}, unknown={name:'IMG_1200.jpg'};
+  assert.deepEqual(assignPhotoSides([back,front]),['bottom','top']);
+  assert.deepEqual(assignPhotoSides([unknown,front]),['bottom','top']);
+  assert.deepEqual(assignPhotoSides([unknown,back]),['top','bottom']);
+});
+
+test('photo adjustments apply the display filter order to the tracing luminance',()=>{
+  assert.equal(photoFilter(), 'none');
+  const settings={brightness:150,contrast:125,saturation:0,invert:true};
+  assert.equal(photoFilter(settings),'brightness(150%) contrast(125%) saturate(0%) invert(100%)');
+  assert.ok(photoLuminance()(100,100,100)<128);
+  assert.ok(photoLuminance({brightness:150})(100,100,100)>128);
+  assert.ok(Math.abs(photoLuminance(settings)(100,100,100)-99.375)<1e-8);
+});
+
+test('photo placement keeps the aspect ratio and preserves appearance until edited',()=>{
+  const photo={x:2,y:3,width:20,height:12,opacity:.7,adjustments:{contrast:110}};
+  const settings=photoSettings(photo);
+  assert.equal(adjustedPhoto(photo,settings),photo);
+  assert.deepEqual(adjustedPhoto(photo,{...settings,x:-2,width:30,rotation:12,mirrorX:true}),
+    {...photo,x:-2,width:30,height:18,rotation:12,mirrorX:true});
+  const lighter=adjustedPhoto(photo,{...settings,brightness:140});
+  assert.equal(lighter.width,photo.width);
+  assert.equal(lighter.adjustments.brightness,140);
+  assert.equal(lighter.adjustments.contrast,110);
+});
+
+test('aligns an already mirrored and rotated photo around its drawn center',()=>{
+  const template={x:2,y:3,width:10,height:5,rotation:10,mirrorX:true};
+  const aligned=alignPhoto(template,[[5,6],[5,10]],[[1,1],[3,1]]);
+  assert.equal(aligned.width,20);
+  assert.equal(aligned.height,10);
+  assert.equal(aligned.rotation,100);
+  assert.equal(aligned.mirrorX,true);
+  assert.ok(Math.abs(aligned.x+14)<1e-9);
+  assert.ok(Math.abs(aligned.y-13)<1e-9);
+  assert.throws(()=>alignPhoto(template,[[0,0],[0,0]],[[1,1],[3,1]]),/distinct landmarks/);
 });
 
 test('image threshold mask preserves holes, separate islands, scale, translation and horizontal mirroring',()=>{

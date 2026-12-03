@@ -2,52 +2,96 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#f6f7f3">
-  <meta name="description" content="Trace copper from Gerbers or board photos and reconstruct a schematic in your browser.">
-  <title>TraceMatrix · PCB workspace</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Reverse engineer PCBs from board photos and Gerber fabrication files.">
+  <meta name="theme-color" content="#131e2e">
+  <title>TraceMatrix · PCB Workbench</title>
   <link rel="icon" href="./assets/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="./" aria-label="TraceMatrix workspace"><img src="./assets/mark.svg" width="33" height="33" alt="">TraceMatrix</a>
-    <span class="brand-divider"></span>
-    <nav aria-label="Main navigation">
-      <button class="nav-item current" data-action="workspace"><i data-icon="workspace"></i>Workspace</button>
-      <button class="nav-item" data-action="library"><i data-icon="library"></i>Demo library</button>
-    </nav>
-    <div class="top-end"><span class="local-session"><span class="dot"></span>Local session</span><span class="brand-divider"></span><button class="icon-button" data-action="help" aria-label="Workbench guide" title="Workbench guide (?)"><i data-icon="help"></i></button></div>
-  </header>
-  <main>
-    <section class="project-heading" aria-label="Current project">
-      <div><div class="crumb"><i data-icon="folder"></i>Projects <span>/</span> Workspace</div><div class="title-row"><h1 id="project-name">Sensor interface</h1><button class="title-switch icon-button" data-action="projects" aria-label="Switch or create project" title="Switch or create project"><i data-icon="chevron-down"></i></button><span id="demo-badge" class="demo-badge">Demo project</span></div></div>
-      <div class="project-actions"><button class="btn" data-action="import"><i data-icon="import"></i>Import files</button><button class="btn" data-action="export"><i data-icon="export"></i>Export</button><button class="btn primary" data-action="estimate"><i data-icon="wand"></i>Auto trace</button></div>
-    </section>
-    <div class="workbench">
-      <aside class="side left" id="left-panel" aria-label="Layer stack and tracing tools">
-        <div class="panel-heading"><span><i data-icon="layers"></i>Layer stack</span><span id="layer-count" class="count">4</span><button class="icon-button drawer-close" data-action="close-drawers" aria-label="Close layers">×</button></div>
-        <div class="side-scroll"><div id="layers" class="layers"></div>
-        <div class="panel-section tools-section"><h2>Drawing tools</h2><div id="tools" class="tools"></div></div>
-        <div class="panel-section view-settings"><h2>View settings</h2><button class="setting" data-action="toggle-grid" role="switch" aria-checked="true"><span><i data-icon="grid"></i>Show grid</span><span class="switch" id="grid-switch"></span></button><button class="setting" data-action="toggle-snap" role="switch" aria-checked="true"><span><i data-icon="magnet"></i>Snap to grid</span><span class="switch" id="snap-switch"></span></button></div></div>
-      </aside>
-      <section class="center" aria-label="Project views">
-        <div class="view-bar"><button class="icon-button mobile-layers" data-action="open-layers" aria-label="Layers and tools"><i data-icon="layers"></i></button><div class="tabs" id="tabs" role="tablist" aria-label="Project views"></div><div class="history"><button class="icon-button" data-action="undo" title="Undo (Ctrl+Z)" aria-label="Undo"><i data-icon="undo"></i></button><button class="icon-button" data-action="redo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><i data-icon="redo"></i></button></div><button class="icon-button mobile-inspector" data-action="open-inspector" aria-label="Open inspector"><i data-icon="sliders"></i></button></div>
-        <div class="viewport" id="viewport">
-          <div id="board-host" aria-label="Interactive PCB canvas"></div>
-          <div id="board-overlay"><div class="view-tag"><span class="dot"></span>TOP VIEW</div>
-          <div class="zoom-bar"><button data-action="zoom-out" aria-label="Zoom out" title="Zoom out"><i data-icon="minus"></i></button><span id="zoom">100%</span><button data-action="zoom-in" aria-label="Zoom in" title="Zoom in"><i data-icon="plus"></i></button><b></b><button data-action="fit" aria-label="Fit board to view" title="Fit board (F)"><i data-icon="fit"></i></button></div></div>
-          <div id="alternate-view" hidden></div>
+  <div class="workbench">
+    <header class="app-header">
+      <div class="identity">
+        <div class="app-mark" aria-hidden="true"><i data-icon="route"></i></div>
+        <div><strong>TraceMatrix</strong><small>PCB WORKBENCH</small></div>
+      </div>
+      <div class="project-heading">
+        <button class="project-name" data-action="board-settings" title="Edit project name and dimensions"><span id="project-name">Opening project…</span><i data-icon="chevron-down"></i></button>
+        <span id="project-meta"></span>
+      </div>
+      <div class="header-actions">
+        <button class="btn header-button" data-action="projects" title="Projects"><i data-icon="folder"></i><span>Projects</span></button>
+        <button class="btn header-button" data-action="export" title="Export"><i data-icon="export"></i><span>Export</span></button>
+        <button class="btn header-button" data-action="settings" title="Settings" aria-label="Settings" aria-pressed="false"><i data-icon="settings"></i><span>Settings</span></button>
+        <button class="btn primary" data-action="import" title="Import files"><i data-icon="import"></i><span>Import files</span></button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <main class="editor" aria-label="PCB editor">
+        <div class="editor-heading">
+          <nav class="view-tabs" id="view-tabs" aria-label="Editor views"></nav>
+          <div class="editor-actions">
+            <button class="icon-button" data-action="undo" aria-label="Undo" title="Undo (Ctrl+Z)"><i data-icon="undo"></i></button>
+            <button class="icon-button" data-action="redo" aria-label="Redo" title="Redo (Ctrl+Shift+Z)"><i data-icon="redo"></i></button>
+            <button class="btn compact panels-button" data-action="toggle-panels" aria-label="Panels" aria-controls="panel-dock" aria-expanded="true"><i data-icon="workspace"></i><span>Panels</span></button>
+          </div>
         </div>
-        <div class="canvas-foot"><span><i data-icon="mouse"></i><span id="tool-hint">Click to select · Drag to move</span></span><button data-action="help" title="Keyboard shortcuts"><i data-icon="keyboard"></i><span>Shortcuts</span></button></div>
-      </section>
-      <aside class="side right" id="right-panel" aria-label="Inspector"><div class="panel-heading"><span><i data-icon="sliders"></i>Inspector</span><button class="icon-button drawer-close" data-action="close-drawers" aria-label="Close inspector">×</button></div><div id="inspector" class="side-scroll"></div></aside>
+        <div class="editor-content">
+          <section class="board-stage" id="board-stage" aria-label="Board view">
+            <div id="board-host"></div>
+            <div class="canvas-top">
+              <div id="canvas-layers" class="canvas-layers"></div>
+              <button class="canvas-button" data-action="grid" aria-label="Toggle grid" title="Toggle grid"><i data-icon="grid"></i></button>
+            </div>
+            <div class="canvas-instruction" id="canvas-instruction" hidden></div>
+            <div class="canvas-bottom">
+              <div id="canvas-message" class="canvas-message"></div>
+              <div class="zoom-controls">
+                <button data-action="zoom-out" aria-label="Zoom out" title="Zoom out"><i data-icon="minus"></i></button>
+                <button data-action="fit" id="zoom" aria-label="Reset zoom to fit" title="Fit board (F)">100%</button>
+                <button data-action="zoom-in" aria-label="Zoom in" title="Zoom in"><i data-icon="plus"></i></button>
+                <button class="fit-button" data-action="fit" aria-label="Fit board" title="Fit board"><i data-icon="fit"></i></button>
+              </div>
+            </div>
+          </section>
+          <section id="report-view" class="report-view" aria-label="Board report" hidden></section>
+        </div>
+        <footer class="canvas-footer">
+          <span id="tool-hint"></span>
+          <span class="canvas-coordinate" id="coordinates">X 0.00 &nbsp; Y 0.00 mm</span>
+        </footer>
+      </main>
+      <aside class="panel-dock" id="panel-dock" aria-label="Editor panels">
+        <div class="panel-heading"><span><i data-icon="workspace"></i><span id="panel-title">Layers</span></span><button class="icon-button" data-action="toggle-panels" aria-label="Collapse panels" title="Collapse panels"><i data-icon="chevron-right"></i></button></div>
+        <nav class="dock-tabs" id="dock-tabs" aria-label="Panels"></nav>
+        <section class="dock-content" id="source-panel" aria-label="Sources and layers">
+          <div id="source-controls"></div>
+          <div id="layer-controls"></div>
+          <div id="photo-controls" class="photo-controls" hidden></div>
+        </section>
+        <section class="dock-content" id="tools-panel" aria-label="Editor tools" hidden>
+          <div id="tools" class="tools"></div>
+          <div class="dock-foot">
+            <button class="btn compact" data-action="notes"><i data-icon="file"></i>Project notes</button>
+            <button class="btn compact" data-action="help"><i data-icon="help"></i>Shortcuts</button>
+          </div>
+        </section>
+        <section class="dock-content" id="inspector-content" aria-label="Inspector" hidden></section>
+      </aside>
     </div>
-    <footer class="statusbar"><div><span class="status-ready"><span class="dot"></span><span id="ready">Ready</span></span><span class="foot-divider"></span><span class="coordinates" id="coordinates">X 0.00 &nbsp; Y 0.00 mm</span></div><div><i data-icon="check-cloud"></i><span id="save-status" role="status">Local storage</span></div></footer>
-  </main>
+
+    <main class="settings-page" id="settings-page" aria-labelledby="settings-title" hidden></main>
+
+    <footer class="app-footer">
+      <span class="save-indicator"><span class="status-dot" aria-hidden="true"></span><span id="save-status" role="status">Opening local workspace</span></span>
+      <div id="board-metrics" class="metrics"></div>
+    </footer>
+  </div>
   <dialog id="modal" aria-labelledby="modal-title"></dialog>
-  <div class="toast" id="toast" role="status" hidden></div>
-  <noscript>TraceMatrix requires JavaScript to run the board editor in your browser.</noscript>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <noscript>Enable JavaScript to open the TraceMatrix workbench.</noscript>
   <script type="module" src="./src/app.js"></script>
 </body>
 </html>

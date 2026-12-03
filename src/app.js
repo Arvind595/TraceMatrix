@@ -1,228 +1,812 @@
 import {createBoard} from './board.js';
-import {getDemo,DEMO_LIST} from './demos.js';
-import {buildConnectivity,makeComponent,footprintKinds,exportNetlist,exportKiCad,schematicSVG} from './electrical.js';
-import {icon,hydrateIcons} from './icons.js';
-import {inspector,TOOLS} from './inspector.js';
-import {wireFiles} from './file-workflow.js';
+import {buildConnectivity, exportKiCad, exportNetlist, footprintKinds, makeComponent, schematicSVG, symbolPreview} from './electrical.js';
+import {DEMO_LIST, getDemo} from './demos.js';
+import {wireFiles, warningList} from './file-workflow.js';
+import {icon, hydrateIcons} from './icons.js';
+import {TOOLS, explorer, explorerRows, layerControls, netTable, properties, sourceControls, toolRail} from './inspector.js';
 import {pinEditor} from './pins.js';
+import {alignPhoto} from './photo-alignment.js';
+import {photoAdjustmentUI} from './photo-adjustment-ui.js';
+import {adjustedPhoto,photoSettings as currentPhotoSettings} from './photo-adjustments.js';
+import {savedPreferences, savePreferences, settingsPage} from './workbench-settings.js';
 import {serializeProject} from './project-file.js';
-import {$,esc,num,uid,field,numeric,selectField,button,choice,modal,showError,toast,blank,lastProject,savedProjects,saveProject,download,downloadName} from './shared.js';
+import {$, blank, button, choice, download, downloadName, esc, field, lastProject, loadProject, modal,
+  num, numeric, savedProjects, saveProject, selectField, showError, toast} from './shared.js';
+
+const views = [['board','PCB','board'],['schematic','Schematic','schematic'],['netlist','Netlist','netlist']];
+const panes = [['layers','Layers','layers'],['tools','Tools','settings'],['properties','Properties','sliders'],['parts','Components','component'],['nets','Nets','netlist']];
+const state = {
+  view:'board', pane:'layers', mode:'gerber', layer:'top', facing:'all', tool:'select',
+  selectedId:null, templateId:null, highlight:null, cutoutId:null, alignment:null,
+  search:{nets:'',parts:'',report:''}, hiddenTypes:[], mix:45, cycle:false,
+  filtersOpen:false, settingsOpen:false, photoEditing:false, showTemplates:true, showSilk:true,
+  dockCollapsed:matchMedia('(max-width: 580px)').matches, schematicZoom:100,
+  trackWidth:.4, padSize:1.65, viaDiameter:1.15, viaDrill:.55,
+  ...savedPreferences(),
+};
+
+let project, graph, anchor, cycleTimer;
+let undoStack = [], redoStack = [], saves = Promise.resolve(), saveOrder = 0;
+const pressed = value => `aria-pressed="${Boolean(value)}"`;
+const sourceMode = board => board.sourceMode ?? (board.templates.some(t=>t.kind!=='gerber')?'photo':'gerber');
+const close = () => $('#modal').close();
+const photoSettings=photoAdjustmentUI({
+  project:()=>project, templateId:()=>state.templateId, layer:()=>state.layer, gridSize:()=>state.gridSize,
+  preview:updatePhotoPreview, finish:finishPhotoAdjustments,
+});
 
 hydrateIcons();
-const state={tool:'select',layer:'top',selectedId:null,templateId:null,highlight:null,grid:true,snap:true,gridSize:.25,showSilk:true,showTemplates:true,trackWidth:.4,viaDiameter:1.15,viaDrill:.55,padSize:1.65,tab:'board'};
-let project,graph,undoStack=[],redoStack=[],saveOrder=0,saveQueue=Promise.resolve(),anchor=null,netSearch='';
-const tabs=[['board','Board view'],['schematic','Schematic'],['netlist','Netlist']];
-const board=createBoard($('#board-host'),{
-  onSelect(id){state.selectedId=id;state.templateId=null;state.highlight=null;updateOptions();renderInspector()},
-  onChange(objects){commit({...project,objects})},
-  onPlaceComponent(x,y,layer){if(!project.layers.find(l=>l.id===layer)?.visible){toast('Show the active layer to place a footprint');return}anchor={x,y,layer};componentDialog()},
-  onStatus({x,y,zoom}){$('#coordinates').textContent='X '+x.toFixed(2)+'   Y '+y.toFixed(2)+' mm';$('#zoom').textContent=zoom+'%'},
-  onCutDone(){state.cutoutId=null;state.tool='select'},
-  onMessage:toast
+
+const board = createBoard($('#board-host'),{
+  onSelect(id){selectObject(id);},
+  onChange(objects){commit({...project,objects});},
+  onPlaceComponent(x,y,layer){anchor={x,y,layer};componentDialog();},
+  onMessage:toast,
+  onStatus({x,y,zoom}){
+    $('#coordinates').textContent=`X ${x.toFixed(2)}  Y ${y.toFixed(2)} mm`;
+    $('#zoom').textContent=`${zoom}%`;
+  },
+  onCutDone(){state.cutoutId=null;state.tool='select';},
+  onLandmark:markLandmark,
+  onPhotoMove:photoSettings.move,
+  onMeasure(points){
+    const [a,b]=points;
+    $('#tool-hint').textContent=b?`Distance ${Math.hypot(b[0]-a[0],b[1]-a[1]).toFixed(2)} mm · Click to measure again`:
+      a?'Click the second measurement point.':toolHint();
+  },
 });
-const close=()=>$('#modal').close();
-function save(){
-  const snapshot=project,order=++saveOrder;
-  $('#save-status').textContent='Saving…';
-  saveQueue=saveQueue.catch(()=>{}).then(()=>saveProject(snapshot)).then(()=>{
-    if(order===saveOrder)$('#save-status').textContent='Saved on this device';
-  }).catch(()=>{if(order===saveOrder)$('#save-status').textContent='Storage unavailable · export a backup'});
+
+function save() {
+  const snapshot={...project,savedAt:Date.now()}, order=++saveOrder;
+  const status=$('#save-status');
+  status.textContent='Saving…';
+  delete status.dataset.error;
+  saves=saves.catch(()=>{}).then(()=>saveProject(snapshot)).then(()=>{
+    if(order===saveOrder)status.textContent='Saved on this device';
+  }).catch(()=>{
+    if(order!==saveOrder)return;
+    status.textContent='Storage unavailable · export a backup';
+    status.dataset.error='true';
+  });
 }
-function freshDemo(id){const p=getDemo(id);return {...p,demoId:id,version:1}}
-function openProject(next,persist=true){
-  project=next;
-  state.layer=project.layers.find(l=>l.visible!==false)?.id||project.layers[0].id;
-  Object.assign(state,{cutoutId:null,selectedId:null,templateId:null,highlight:null,tab:'board',tool:'select',showTemplates:true,showSilk:true});
-  netSearch='';undoStack=[];redoStack=[];graph=buildConnectivity(project);
-  board.cancel();render(true);if(persist)save();
+
+function freshDemo(id) {
+  const demo=getDemo(id);
+  return {...demo,demoId:id,sourceMode:id==='photo-breakout'?'photo':'gerber'};
 }
-function commit(next,history=true){
-  if(history){undoStack.push(project);if(undoStack.length>35)undoStack.shift();redoStack=[]}
+
+function openProject(next) {
+  setCycle(false);
+  photoSettings.close();
+  board.cancel();
   project=next;
+  graph=buildConnectivity(project);
+  undoStack=[];redoStack=[];
+  Object.assign(state,{
+    view:'board',pane:'layers',mode:sourceMode(next),layer:next.layers.find(l=>l.visible!==false)?.id??next.layers[0].id,
+    tool:'select',facing:'all',selectedId:null,templateId:null,highlight:null,cutoutId:null,alignment:null,
+    search:{nets:'',parts:'',report:''},showTemplates:true,showSilk:true,hiddenTypes:[],mix:45,settingsOpen:false,photoEditing:false,schematicZoom:100,
+  });
+  render(true);
+  save();
+}
+
+function commit(next, remember = true, fit = false) {
+  if(remember){
+    undoStack.push(project);
+    if(undoStack.length>35)undoStack.shift();
+    redoStack=[];
+  }
+  if(project.objects!==next.objects){
+    graph=buildConnectivity(next);
+    state.highlight=null;
+  }
+  project=next;
+  state.mode=sourceMode(project);
   if(!project.objects.some(o=>o.id===state.selectedId))state.selectedId=null;
   if(!project.templates.some(t=>t.id===state.templateId))state.templateId=null;
   if(!project.layers.some(l=>l.id===state.layer))state.layer=project.layers[0].id;
-  state.highlight=null;graph=buildConnectivity(project);render();save();
+  render(fit);
+  save();
 }
-function undo(){if(!undoStack.length)return;state.cutoutId=null;board.cancel();redoStack.push(project);commit(undoStack.pop(),false)}
-function redo(){if(!redoStack.length)return;state.cutoutId=null;board.cancel();undoStack.push(project);commit(redoStack.pop(),false)}
-function highlightIds(){
-  const n=graph?.nets.find(n=>n.id===state.highlight);
-  return n?[...new Set(n.members.map(m=>m.objectId))]:[];
+
+function travel(from,to) {
+  if(!from.length||state.alignment||state.photoEditing)return;
+  state.cutoutId=null;
+  board.cancel();
+  to.push(project);
+  commit(from.pop(),false);
 }
-function updateOptions(){
-  board.setOptions({...state,visibleLayers:project.layers.filter(l=>l.visible!==false).map(l=>l.id),highlightIds:highlightIds()});
+
+function toolHint() {
+  if(state.cutoutId)return 'Click a cutout boundary. Press Enter to remove the copper.';
+  return TOOLS.find(([id])=>id===state.tool)?.[3]??'';
 }
-function renderLayers(){
-  $('#layer-count').textContent=project.layers.length;
-  const eye=(visible,action,id,label)=>`<button class="eye" data-action="${action}" data-id="${esc(id)}" aria-label="${visible?'Hide':'Show'} ${esc(label)}" title="${visible?'Hide':'Show'} ${esc(label)}">${icon(visible?'eye':'eye-off')}</button>`;
-  $('#layers').innerHTML=project.layers.map(l=>`<div class="layer-row ${state.layer===l.id?'active':''} ${l.visible===false?'invisible':''}"><button data-action="layer" data-id="${l.id}" aria-pressed="${state.layer===l.id}"><span class="layer-swatch" style="background:${esc(l.color)}"></span>${esc(l.name)}</button>${eye(l.visible!==false,'visibility',l.id,l.name)}</div>`).join('')+
-    `<div class="layer-divider"></div><div class="layer-row reference ${!state.showSilk?'invisible':''}"><button data-action="silk">${icon('silk')}Silkscreen</button>${eye(state.showSilk,'silk','','silkscreen')}</div>`+
-    project.templates.map(t=>`<div class="layer-row reference ${t.id===state.templateId?'active':''} ${t.visible===false?'invisible':''}"><button data-action="template" data-id="${esc(t.id)}" title="Edit ${esc(t.name)}">${icon('image')}<span class="clip">${esc(t.name)}</span></button>${eye(t.visible!==false,'template-visibility',t.id,t.name)}</div>`).join('');
+
+function alignmentImage() {
+  const alignment=state.alignment;
+  return alignment ? project.templates.find(t=>t.id===(alignment.points.length<2?alignment.top:alignment.bottom)) : null;
 }
-function renderTools(){
-  $('#tools').innerHTML=TOOLS.map(([id,name,key])=>`<button class="tool-tile ${state.tool===id?'active':''}" title="${name} (${key})" aria-pressed="${state.tool===id}" data-action="tool" data-id="${id}">${icon(id)}${name}</button>`).join('');
-  for(const key of ['grid','snap'])$('[data-action=toggle-'+key+']').setAttribute('aria-checked',state[key]);
+
+function boardOptions() {
+  const net=graph.nets.find(n=>n.id===state.highlight);
+  const layers=project.layers.filter(l=>l.visible!==false&&(state.facing==='all'||state.facing===l.id));
+  const points=state.alignment?.points??[];
+  return {
+    ...state, visibleLayers:layers.map(l=>l.id), highlightIds:net?.members.map(m=>m.objectId),
+    tool:state.photoEditing?'select':state.tool, photoPreview:state.photoEditing?photoSettings.preview():null,
+    alignmentTemplate:alignmentImage(), alignmentPoints:points.slice(points.length<2?0:2),
+    photoMix:state.mode==='photo'&&state.facing==='all'?state.mix/100:null,
+  };
 }
-function renderInspector(){$('#inspector').innerHTML=inspector(project,graph,state)}
-function netRows(){
-  const q=netSearch.trim().toLowerCase();
-  return graph.nets.filter(n=>[n.name,...n.pins.map(p=>p.ref+'.'+p.number)].join(' ').toLowerCase().includes(q)).map(n=>`<tr data-action="highlight" data-id="${esc(n.id)}"><td><button class="mono" data-action="highlight" data-id="${esc(n.id)}">${esc(n.name)}</button></td><td>${n.members.length}</td><td>${n.pins.map(p=>esc(p.ref+'.'+p.number)).join(', ')||'—'}</td></tr>`).join('')||'<tr><td colspan="3">No matching nets</td></tr>';
+
+function renderDock() {
+  const workspace=$('.workspace'), dock=$('#panel-dock');
+  workspace.classList.toggle('dock-collapsed',state.dockCollapsed);
+  dock.hidden=state.dockCollapsed;
+  $('.panels-button').setAttribute('aria-expanded',!state.dockCollapsed);
+  const title=state.pane==='layers'&&state.photoEditing?'Transform images':state.pane==='tools'?
+    ({board:'PCB tools',schematic:'Schematic tools',netlist:'Netlist tools'})[state.view]:panes.find(([id])=>id===state.pane)[1];
+  $('#panel-title').textContent=title;
+  $('#dock-tabs').innerHTML=panes.map(([id,label,symbol])=>
+    `<button type="button" data-action="inspector" data-id="${id}" ${pressed(id===state.pane)}>${icon(symbol,16)}<span>${id==='layers'&&state.photoEditing?'Images':label}</span></button>`
+  ).join('');
+  $('#source-panel').hidden=state.pane!=='layers';
+  $('#tools-panel').hidden=state.pane!=='tools';
+  const target=$('#inspector-content');
+  target.hidden=!['properties','parts','nets'].includes(state.pane);
+  if(target.hidden)return;
+  const scroll=target.dataset.pane===state.pane?target.scrollTop:0;
+  target.dataset.pane=state.pane;
+  target.innerHTML=state.pane==='properties'?properties(project,graph,state):explorer(project,graph,state,state.pane);
+  target.scrollTop=scroll;
 }
-function renderView(){
-  $('#tabs').innerHTML=tabs.map(([id,label])=>`<button role="tab" aria-selected="${id===state.tab}" data-action="tab" data-id="${id}" class="view-tab ${id===state.tab?'active':''}">${icon(id)}${label}</button>`).join('');
-  const alt=$('#alternate-view'),isBoard=state.tab==='board';
-  $('#board-host').hidden=!isBoard;$('#board-overlay').hidden=!isBoard;alt.hidden=isBoard;
-  $('#tool-hint').textContent=isBoard?(state.cutoutId?'Outline copper to remove · Enter to cut · Esc to cancel':TOOLS.find(t=>t[0]===state.tool)[3]):state.tab==='netlist'?'Select a net to highlight its copper on the board':'Matching net labels connect component pins';
-  if(isBoard){alt.replaceChildren();return}
-  if(state.tab==='schematic'){alt.innerHTML='<div class="alt-heading"><h2>Reconstructed schematic</h2>'+button('export-kicad','KiCad','export','btn compact')+'</div><div class="schematic-sheet">'+schematicSVG(project,graph)+'</div>';return}
-  alt.innerHTML=`<div class="alt-heading"><h2>Netlist</h2><label class="search-box">${icon('search',13)}<input id="net-search" aria-label="Find net or pin" value="${esc(netSearch)}" placeholder="Find net or pin"></label></div>${graph.warnings.length?'<details class="notice net-notes"><summary>'+graph.warnings.length+' connectivity notes</summary><ul class="warning-list">'+graph.warnings.map(w=>'<li>'+esc(w)+'</li>').join('')+'</ul></details>':''}<table class="net-table"><thead><tr><th>Net name</th><th>Members</th><th>Connected pins</th></tr></thead><tbody id="net-rows">${netRows()}</tbody></table>`;
+
+function renderSource() {
+  const source=$('#source-controls'),layers=$('#layer-controls'),photos=$('#photo-controls');
+  $('.workspace').classList.toggle('photo-adjusting',state.photoEditing);
+  source.hidden=layers.hidden=state.photoEditing;
+  photos.hidden=!state.photoEditing;
+  if(state.photoEditing)return;
+  photos.replaceChildren();
+  source.innerHTML=sourceControls(project,state);
+  layers.innerHTML=layerControls(project,state);
 }
-function render(fit=false){
-  $('#project-name').textContent=project.name;document.title=project.name+' · TraceMatrix';$('#demo-badge').hidden=!project.demoId;
-  renderLayers();renderTools();renderView();renderInspector();
-  board.setProject(project,{fit});updateOptions();
-  $('[data-action=undo]').disabled=!undoStack.length;$('[data-action=redo]').disabled=!redoStack.length;
+
+function renderTools() {
+  const target=$('#tools');
+  target.classList.toggle('document-tools',state.view!=='board');
+  if(state.view==='board'){
+    target.innerHTML=toolRail(state.tool,Boolean(state.alignment)||state.photoEditing);
+  }else if(state.view==='schematic'){
+    target.innerHTML=`<div class="sheet-zoom">${button('schematic-zoom-out','Zoom out','minus','btn compact')}
+      <output>${state.schematicZoom}%</output>${button('schematic-zoom-in','Zoom in','plus','btn compact')}</div>
+      ${button('schematic-fit','Fit width','fit','btn compact')}
+      ${button('export-kicad','Export KiCad schematic','export','btn compact')}
+      ${button('export-svg','Export schematic SVG','export','btn compact')}
+      ${button('settings','Schematic settings','settings','btn compact')}`;
+  }else target.innerHTML=button('export-netlist','Export KiCad XML','export','btn compact');
 }
-function setTab(tab){if(!tabs.some(t=>t[0]===tab))return;board.cancel();state.tab=tab;renderView()}
-function setTool(tool){
-  state.cutoutId=null;state.tool=tool;state.selectedId=null;state.templateId=null;state.highlight=null;setTab('board');
-  renderLayers();renderTools();renderInspector();updateOptions();drawers();
+
+function zoomSchematic(scale) {
+  state.schematicZoom=Math.min(300,Math.max(40,Math.round(scale)));
+  const sheet=$('.schematic-paper svg');
+  if(sheet)sheet.style.width=`${state.schematicZoom}%`;
+  renderTools();
 }
-function drawers(side){$('#left-panel').classList.toggle('open',side==='left');$('#right-panel').classList.toggle('open',side==='right')}
-function selectTemplate(id){state.templateId=id;state.selectedId=null;state.highlight=null;renderLayers();renderInspector();updateOptions();if(innerWidth<=940)drawers('right')}
-function del(){
+
+function renderCanvasControls() {
+  const names=[['all','Overlay'],['top','Top'],['bottom','Bottom']];
+  $('#canvas-layers').innerHTML=names.map(([id,label])=>
+    `<button type="button" data-action="facing" data-id="${id}" ${pressed(id===state.facing)} ${state.alignment||id!=='all'&&!project.layers.some(l=>l.id===id)?'disabled':''}>${label}</button>`
+  ).join('');
+  $('[data-action="grid"]').setAttribute('aria-pressed',state.grid);
+  const layer=project.layers.find(l=>l.id===state.layer);
+  const ref=alignmentImage();
+  const editing=state.photoEditing?photoSettings.preview():null;
+  const reference=ref??editing?.reference;
+  const label=reference ? `${reference.layer==='top'?'Front':'Back'} reference` : `${layer.name} · ${state.facing==='all'?'Overlay':state.facing==='top'?'Top view':'Bottom view'}`;
+  $('#canvas-message').textContent=label;
+  const instruction=$('#canvas-instruction');
+  instruction.hidden=!ref;
+  if(ref){
+    const count=state.alignment.points.length;
+    const point=count%2===0?'A':'B';
+    instruction.innerHTML=`<span>Mark <strong>${point}</strong> on the ${ref.layer==='top'?'front':'back'} photo.${count>=2?' Match the point on the front photo.':''}</span>${button('cancel-alignment','Cancel',null,'btn compact')}`;
+  }
+  $('#tool-hint').textContent=editing?`${editing.hint} Hold Space to pan.`:ref?'Use matching holes or fiducials. Scroll to zoom.':toolHint();
+}
+
+function renderReport() {
+  const report=$('#report-view'), visible=state.view!=='board';
+  $('#board-stage').hidden=visible;
+  report.hidden=!visible;
+  if(!visible)return;
+  if(state.view==='schematic'){
+    const selectedNet=graph.nets.find(net=>net.id===state.highlight)?.name;
+    report.innerHTML=`<div class="report-header"><div><h1>Schematic</h1><p>${esc(project.name)}</p></div></div>
+      <div class="schematic-paper">${schematicSVG(project,graph,{...state,interactive:true,selectedNet})}</div>`;
+    $('.schematic-paper svg').style.width=`${state.schematicZoom}%`;
+    return;
+  }
+  report.innerHTML=`<div class="report-header"><div><h1>Netlist</h1><p>${graph.nets.length} detected ${graph.nets.length===1?'net':'nets'}</p></div></div>
+    ${warningList(graph.warnings)}<label class="search-field report-search">${icon('search',16)}
+    <input type="search" id="report-search" aria-label="Search the netlist" placeholder="Search net or pin" value="${esc(state.search.report)}"></label>
+    <div class="table-wrap"><table><thead><tr><th scope="col">Net</th><th scope="col">Copper items</th><th scope="col">Component pins</th></tr></thead>
+    <tbody id="net-table-body">${netTable(graph,state.search.report)}</tbody></table></div>`;
+}
+
+function render(fit = false) {
+  renderPageVisibility();
+  $('#project-name').textContent=project.name;
+  document.title=`${project.name} · TraceMatrix`;
+  $('#project-meta').textContent=`${num(project.width)} × ${num(project.height)} mm · ${project.layers.length} layers`;
+  renderTools();
+  $('#board-metrics').innerHTML=`<span><strong>${project.objects.length}</strong> Objects</span><span><strong>${project.objects.filter(o=>o.type==='component').length}</strong> Parts</span><span><strong>${graph.nets.length}</strong> Nets</span>`;
+  $('#view-tabs').innerHTML=views.map(([id,label,symbol])=>
+    `<button type="button" data-action="view" data-id="${id}" ${pressed(state.view===id)}>${icon(symbol,16)}<span>${label}</span></button>`
+  ).join('');
+  $('[data-action="undo"]').disabled=!undoStack.length||Boolean(state.alignment)||state.photoEditing;
+  $('[data-action="redo"]').disabled=!redoStack.length||Boolean(state.alignment)||state.photoEditing;
+  renderSource();
+  renderDock();
+  renderReport();
+  renderCanvasControls();
+  board.setProject(project,boardOptions(),fit);
+}
+
+function renderPageVisibility() {
+  $('.workspace').hidden=state.settingsOpen;
+  $('#settings-page').hidden=!state.settingsOpen;
+  $('[data-action="settings"]').setAttribute('aria-pressed',state.settingsOpen);
+}
+
+function showSettings() {
+  if(state.alignment)cancelAlignment();
+  state.settingsOpen=true;
+  if(state.cycle)setCycle(false);
+  const page=$('#settings-page');
+  page.innerHTML=settingsPage(state);
+  renderPageVisibility();
+  page.scrollTop=0;
+  $('#settings-title',page).focus();
+}
+
+function leaveSettings() {
+  state.settingsOpen=false;
+  render();
+  $('[data-action="settings"]').focus();
+}
+
+function openBoard({fit=false}={}) {
+  if(state.settingsOpen)leaveSettings();
+  if(state.view==='board'){if(fit)board.fit();return;}
+  switchView('board',fit);
+}
+
+function openPhotoAdjustments() {
+  openBoard();
+  state.pane='layers';
+  state.dockCollapsed=false;
+  if(state.photoEditing){renderDock();return;}
+  cancelAlignment();
+  setCycle(false);
+  board.cancel();
+  state.photoEditing=true;
+  photoSettings.open($('#photo-controls'));
+  render();
+  $('#source-panel').scrollTop=0;
+  $('#photo-controls select, #photo-controls button')?.focus({preventScroll:true});
+}
+
+function updatePhotoPreview(preview) {
+  openBoard();
+  board.setPhotoPreview(preview);
+  if(preview){
+    $('#canvas-message').textContent=`${preview.reference.layer==='top'?'Front':'Back'} reference`;
+    $('#tool-hint').textContent=`${preview.hint} Hold Space to pan.`;
+  }
+}
+
+function finishPhotoAdjustments(next) {
+  state.photoEditing=false;
+  photoSettings.close();
+  if(next)commit(next);
+  else render();
+  $('#source-controls [data-action="image-adjustments"]')?.focus({preventScroll:true});
+}
+
+function switchView(view, fit = false) {
+  if(!views.some(([id])=>id===view)||state.view===view)return;
+  state.alignment=null;
+  board.cancel();
+  state.view=view;
+  if(!state.photoEditing&&view!=='board'&&state.pane==='layers')state.pane='tools';
+  render(fit);
+}
+
+function selectObject(id, reveal = false) {
+  const object=project.objects.find(o=>o.id===id);
+  if(reveal&&object){
+    state.dockCollapsed=false;
+    if(state.view!=='schematic'){
+      openBoard();
+      if(object.layer!=='all'&&state.facing!=='all'&&state.facing!==object.layer)state.facing='all';
+    }
+  }
+  state.selectedId=object?.id??null;
+  state.templateId=null;
+  state.highlight=null;
+  if(object)state.pane='properties';
+  render();
+}
+
+function selectReference(id) {
+  const reference=project.templates.find(t=>t.id===id);
+  if(!reference)return;
+  openBoard();
+  state.selectedId=null;
+  state.templateId=id;
+  state.pane='properties';
+  state.dockCollapsed=false;
+  if(state.facing!=='all'&&state.facing!==reference.layer)state.facing='all';
+  render();
+}
+
+function setTool(tool) {
+  if(!TOOLS.some(([id])=>id===tool)||state.alignment||state.photoEditing)return;
+  openBoard();
+  board.cancel();
+  Object.assign(state,{tool,selectedId:null,templateId:null,highlight:null,cutoutId:null});
+  if(['track','pad','via','testpoint'].includes(tool)&&!state.hiddenTypes.includes(tool)){
+    state.pane='properties';
+  }
+  render();
+}
+
+function setLayer(id) {
+  const layer=project.layers.find(l=>l.id===id);
+  if(!layer||state.alignment)return;
+  state.layer=id;
+  if(state.facing!=='all'&&state.facing!==id)state.facing=['top','bottom'].includes(id)?id:'all';
+  if(layer.visible===false){
+    commit({...project,layers:project.layers.map(l=>l.id===id?{...l,visible:true}:l)});
+  }else render();
+}
+
+function changeFacing(side) {
+  if(state.alignment||!['all','top','bottom'].includes(side))return;
+  state.facing=side;
+  if(side!=='all'){
+    setLayer(side);
+    return;
+  }
+  render();
+}
+
+function highlight(id) {
+  if(state.alignment||!graph.nets.some(n=>n.id===id))return;
+  if(state.view!=='schematic')openBoard();
+  board.cancel();
+  state.highlight=state.highlight===id?null:id;
+  state.selectedId=null;
+  state.templateId=null;
+  state.pane='nets';
+  state.tool='select';
+  state.facing='all';
+  render();
+}
+
+function updateMix(value) {
+  state.mix=value;
+  const slider=$('#photo-mix'), readout=$('#mix-value');
+  if(slider)slider.value=String(value);
+  if(readout)readout.value=`${value}%`;
+  if(project&&state.facing==='all'&&state.mode==='photo'&&!state.alignment)board.setPhotoMix(value/100);
+}
+
+function setCycle(active) {
+  clearInterval(cycleTimer);
+  state.cycle=active;
+  if(!active)return;
+  let phase=Math.asin(state.mix/50-1);
+  cycleTimer=setInterval(()=>{
+    phase+=.065;
+    if(state.view==='board'&&!state.alignment)updateMix(Math.round((Math.sin(phase)+1)*50));
+  },70);
+}
+
+function alignmentDialog() {
+  const refs=project.templates.filter(t=>t.kind!=='gerber');
+  const front=refs.filter(t=>t.layer==='top'), back=refs.filter(t=>t.layer==='bottom');
+  if(!front.length||!back.length){
+    modal('Align photos','<p class="subtle">Load a front photo and a back photo. Two matching holes or fiducials determine the scale, rotation, and position.</p>',
+      button('close','Cancel')+button('import-photo','Load photos','image','btn primary'));
+    return;
+  }
+  modal('Align photo landmarks',`<p class="subtle">Mark two landmarks on the front photo and the same two on the back photo in the same order.</p>
+    <form id="alignment-form">${selectField('top','Front reference',front.map(t=>[t.id,t.name]),front[0].id)}
+    ${selectField('bottom','Back reference',back.map(t=>[t.id,t.name]),back[0].id)}</form>`,
+    button('close','Cancel')+button('start-alignment','Mark landmarks','fit','btn primary'));
+}
+
+function startAlignment() {
+  const form=$('#alignment-form');
+  if(!form?.reportValidity())return;
+  const data=new FormData(form);
+  close();
+  openBoard();
+  board.cancel();
+  setCycle(false);
+  Object.assign(state,{alignment:{top:data.get('top'),bottom:data.get('bottom'),points:[]},
+    tool:'select',selectedId:null,templateId:null,cutoutId:null,highlight:null});
+  render(true);
+}
+
+function cancelAlignment() {
+  if(!state.alignment)return;
+  state.alignment=null;
+  render(true);
+}
+
+function markLandmark(point) {
+  const alignment=state.alignment;
+  if(!alignment)return;
+  const points=alignment.points;
+  const prior=points.at(-1);
+  if(points.length%2===1&&Math.hypot(point[0]-prior[0],point[1]-prior[1])<.01){
+    toast('Choose a second landmark at a different location.');
+    return;
+  }
+  points.push(point);
+  if(points.length<4){render(points.length===2);return;}
+  const target=project.templates.find(t=>t.id===alignment.bottom);
+  try{
+    const aligned=alignPhoto(target,points.slice(0,2),points.slice(2));
+    state.alignment=null;
+    state.facing='all';
+    state.mix=50;
+    state.showTemplates=true;
+    const targets=new Set([alignment.top,alignment.bottom]);
+    const templates=project.templates.map(t=>t.id===aligned.id?{...aligned,visible:true}:targets.has(t.id)?{...t,visible:true}:t);
+    const layers=project.layers.map(l=>['top','bottom'].includes(l.id)?{...l,visible:true}:l);
+    commit({...project,templates,layers},true,true);
+    toast('Back photo aligned to the front');
+  }catch(error){
+    points.pop();
+    showError(error);
+  }
+}
+
+async function projectsDialog() {
+  const existing=await savedProjects().catch(()=>[]);
+  const recent=existing.sort((a,b)=>(b.savedAt??0)-(a.savedAt??0));
+  modal('Projects',`<div class="toolbar-row">${button('new','New board','plus','btn primary')}${button('import-project','Open backup','folder')}</div>
+    ${recent.length?`<h3>On this device</h3>${recent.map(p=>choice('load-project','folder',p.name,`${p.layers.length} layers · ${sourceMode(p)==='photo'?'Photo':'Gerber'} mode`,`data-id="${esc(p.id)}"`)).join('')}`:''}
+    <h3>Examples</h3>${DEMO_LIST.map(d=>choice('load-demo',d.id==='photo-breakout'?'image':'board',d.name,d.description,`data-id="${d.id}"`)).join('')}
+    ${choice('gerber-example','layers','Four-layer through link','Import a real copper and drill set from KiCad.')}`,
+    button('close','Close'));
+}
+
+function boardDialog(create) {
+  const label=create?'New board':'Board settings';
+  const inputs=field('name','Project name',create?'Untitled board':project.name,'text','required maxlength="100"')
+    +`<div class="field-row">${numeric('width','Board width (mm)',create?80:project.width,.01)}${numeric('height','Board height (mm)',create?50:project.height,.01)}</div>`;
+  const options=create?selectField('mode','Input mode',[['photo','Board photos'],['gerber','Gerber artwork']],state.mode)
+    +selectField('stack','Copper layers',[['2','Two'],['4','Four']],'2'):'';
+  modal(label,`<form id="${create?'new-board':'board-settings'}">${inputs}${options}</form>`,
+    button('close','Cancel')+button(create?'create-board':'apply-board',create?'Create board':'Apply','check','btn primary'));
+}
+
+function boardForm(create) {
+  const form=$(create?'#new-board':'#board-settings');
+  if(!form?.reportValidity())return;
+  const data=new FormData(form), name=String(data.get('name')).trim();
+  const width=Number(data.get('width')), height=Number(data.get('height'));
+  if(!name)throw new Error('Enter a project name.');
+  if(create)openProject({...blank(name,Number(data.get('stack')),width,height),sourceMode:data.get('mode')});
+  else commit({...project,name,width,height},true,true);
+  close();
+}
+
+function nextRef(prefix) {
+  let i=1;
+  while(project.objects.some(o=>o.ref===prefix+i))i++;
+  return prefix+i;
+}
+
+function pinCountField(kind) {
+  return ['ic','connector'].includes(kind)?numeric('count','Number of pins',kind==='ic'?8:4,1,1).replace('required','max="128" required'):'';
+}
+
+function componentDialog() {
+  const layer=project.layers.find(l=>l.id===anchor.layer);
+  if(layer?.visible===false){toast('Show the active layer to place a component.');return;}
+  modal('Place component',`<form id="new-component"><div class="part-picker">${selectField('kind','Footprint',footprintKinds.map(k=>[k.id,k.label]),'resistor')}
+      <div class="part-symbol" id="part-symbol" aria-label="Schematic symbol preview">${symbolPreview('resistor',state.resistorStyle)}</div></div>
+      ${field('ref','Reference',nextRef('R'),'text','required maxlength="32"')}${field('value','Value or part number','','text','maxlength="100"')}
+      <div id="part-pin-count"></div></form>`,
+    button('close','Cancel')+button('place','Place component','component','btn primary'));
+}
+
+function placeComponent() {
+  const form=$('#new-component');
+  if(!anchor||!form?.reportValidity())return;
+  const {kind,ref,value,count}=Object.fromEntries(new FormData(form));
+  const reference=ref.trim();
+  if(!reference||project.objects.some(o=>o.ref===reference))throw new Error('Enter a unique component reference.');
+  const object=makeComponent(kind,anchor.x,anchor.y,anchor.layer,reference,value.trim()||undefined,count===undefined?undefined:Number(count));
+  state.selectedId=object.id;
+  state.pane='properties';
+  state.tool='select';
+  commit({...project,objects:[...project.objects,object]});
+  anchor=null;
+  close();
+}
+
+function replaceObject(object) {
+  commit({...project,objects:project.objects.map(o=>o.id===object.id?object:o)});
+}
+
+function updateObject(form) {
+  const object=project.objects.find(o=>o.id===state.selectedId);
+  if(!object)return;
+  const data=new FormData(form), edited={...object};
+  for(const [key,value] of data){
+    if(key.startsWith('pin-'))continue;
+    edited[key]=['width','diameter','drill','w','h','x','y'].includes(key)?Number(value):value.trim();
+  }
+  if(edited.type==='via'&&edited.drill>edited.diameter)throw new Error('The drill must fit inside the via land.');
+  if(edited.type==='pad'&&edited.drill>Math.min(edited.w,edited.h))throw new Error('The drill must fit inside the pad.');
+  if(edited.type==='component'){
+    if(!edited.ref||project.objects.some(o=>o.id!==edited.id&&o.ref===edited.ref))throw new Error('Enter a unique component reference.');
+    edited.pins=object.pins.map((pin,i)=>({...pin,x:pin.x+edited.x-object.x,y:pin.y+edited.y-object.y,
+      name:String(data.get(`pin-name-${i}`)??'').trim(),netName:String(data.get(`pin-net-${i}`)??'').trim()}));
+  }
+  replaceObject(edited);
+  toast('Properties updated');
+}
+
+function updateReference(form) {
+  const reference=project.templates.find(t=>t.id===state.templateId);
+  if(!reference)return;
+  const data=new FormData(form), opacity=Number(data.get('opacity'));
+  const edited=reference.kind==='gerber'?{...reference,opacity}:{...adjustedPhoto(reference,{
+    ...currentPhotoSettings(reference),opacity:opacity*100,x:Number(data.get('x')),y:Number(data.get('y')),
+    width:Number(data.get('width')),rotation:Number(data.get('rotation')),mirrorX:data.has('mirrorX'),
+  }),layer:data.get('layer')};
+  commit({...project,templates:project.templates.map(t=>t.id===edited.id?edited:t)});
+  toast('Reference updated');
+}
+
+function deleteObject() {
   if(!state.selectedId)return;
   commit({...project,objects:project.objects.filter(o=>o.id!==state.selectedId)});
 }
-function setHighlight(id){
-  state.highlight=state.highlight===id?null:id;state.selectedId=null;state.templateId=null;state.tool='select';setTab('board');renderTools();renderInspector();updateOptions();drawers();
+
+function cutArea() {
+  const selected=project.objects.find(o=>o.id===state.selectedId);
+  if(!selected||!['track','pad','pour'].includes(selected.type)||selected.through)return;
+  openBoard();
+  state.tool='pour';
+  state.cutoutId=selected.id;
+  setLayer(selected.layer);
 }
-function library(){
-  modal('Demo library',DEMO_LIST.map(d=>choice('load-demo',d.id==='photo-breakout'?'image':'board',d.name,d.description+' · '+d.width+' × '+d.height+' mm',`data-id="${esc(d.id)}"`)).join(''));
+
+function notesDialog() {
+  modal('Project notes',`<form id="notes-form"><label class="field"><span>Notes</span><textarea name="notes" rows="8" maxlength="12000">${esc(project.notes??'')}</textarea></label></form>`,
+    button('close','Cancel')+button('save-notes','Save notes','check','btn primary'));
 }
-async function projects(){
-  await saveQueue;
-  const all=await savedProjects().catch(()=>[project]);
-  modal('Local projects',choice('new','plus','New board','Start with an empty two- or four-layer board.')+
-    all.map(p=>choice('open-saved','board',p.name,p.layers.length+' layers · '+num(p.width)+' × '+num(p.height)+' mm'+(p.id===project.id?' · Open':''),`data-id="${esc(p.id)}"`)).join('')+
-    button('rename','Rename current project',null,'btn compact'));
+
+function saveNotes() {
+  const form=$('#notes-form');
+  if(!form?.reportValidity())return;
+  commit({...project,notes:String(new FormData(form).get('notes'))});
+  close();
 }
-function newBoard(){
-  modal('New board',`<form id="new-board">${field('name','Project name','Untitled board','text','required maxlength="100"')}${selectField('layers','Copper layers',[['2','2 layers'],['4','4 layers']],'2')}<div class="field-row">${numeric('width','Width (mm)',80,.01)}${numeric('height','Height (mm)',50,.01)}</div></form>`,button('close','Cancel')+button('create-board','Create board','plus','btn primary'));
+
+const fileActions=wireFiles({
+  project:()=>project, mode:()=>state.mode, templateId:()=>state.templateId,
+  openProject, commit, close, showBoard:openBoard, selectReference,
+});
+
+const exportOptions = [
+  ['project','folder','TraceMatrix project','Editable board and embedded references.'],
+  ['kicad','schematic','KiCad schematic','Editable symbols, pins, and net labels.'],
+  ['netlist','netlist','KiCad XML netlist','Component references and pin membership.'],
+  ['svg','image','Schematic SVG','A scalable schematic drawing.'],
+  ['parts','component','Parts list CSV','Component references, values, types, and pin counts.'],
+];
+
+function exportDialog() {
+  modal('Export',exportOptions.map(([id,symbol,label,description])=>choice('export-'+id,symbol,label,description)).join(''),button('close','Cancel'));
 }
-function componentDialog(){
-  modal('Place footprint',`<form id="new-component">${selectField('kind','Generic symbol',footprintKinds.map(k=>[k.id,k.label]),'resistor')}${field('ref','Reference',nextRef('R'),'text','required maxlength="32"')}${field('value','Component value','','text','maxlength="100" placeholder="e.g. 10 kΩ"')}<div id="part-pin-count"></div><p class="subtle">Position ${num(anchor.x)} × ${num(anchor.y)} mm · ${esc(project.layers.find(l=>l.id===anchor.layer)?.name)}</p></form>`,button('close','Cancel')+button('place','Place footprint','component','btn primary'));
+
+function partsCSV(project) {
+  const quote=value=>{
+    const raw=String(value);
+    const literal=/^\s*[=+@-]/.test(raw)?"'"+raw:raw;
+    return '"'+literal.replaceAll('"','""')+'"';
+  };
+  const rows=project.objects.filter(o=>o.type==='component').sort((a,b)=>a.ref.localeCompare(b.ref,undefined,{numeric:true}));
+  return [['Reference','Value','Type','Pins'],...rows.map(o=>[o.ref,o.value,o.kind,o.pins.length])].map(row=>row.map(quote).join(',')).join('\r\n')+'\r\n';
 }
-function nextRef(prefix){let i=1;while(project.objects.some(o=>o.ref===prefix+i))i++;return prefix+i}
-function place(){
-  const f=$('#new-component');if(!f.reportValidity())return;
-  const d=new FormData(f),ref=d.get('ref').trim();if(!ref||project.objects.some(o=>o.ref===ref))throw new Error('Give this footprint a unique reference.');
-  const pinCount=d.has('count')?Number(d.get('count')):undefined;
-  const c=makeComponent(d.get('kind'),anchor.x,anchor.y,anchor.layer,ref,d.get('value').trim()||undefined,pinCount);
-  state.selectedId=c.id;state.tool='select';commit({...project,objects:[...project.objects,c]});close();
+
+async function exportFile(format) {
+  const snapshot=project, connectivity=graph;
+  const settings={resistorStyle:state.resistorStyle};
+  const formats={
+    project:['tracematrix.json','application/json',()=>serializeProject(snapshot)],
+    kicad:['kicad_sch','text/plain',()=>exportKiCad(snapshot,connectivity,settings)],
+    netlist:['xml','application/xml',()=>exportNetlist(snapshot,connectivity)],
+    svg:['svg','image/svg+xml',()=>schematicSVG(snapshot,connectivity,settings)],
+    parts:['csv','text/csv',()=>partsCSV(snapshot)],
+  };
+  const [extension,type,encode]=formats[format];
+  const contents=await encode();
+  download(`${downloadName(snapshot.name)}.${extension}`,contents,type);
+  if($('#modal').open)close();
 }
-function exportDialog(){
-  modal('Export project',[
-    ['project','workspace','TraceMatrix project','Editable board, reference images and annotations · JSON'],
-    ['kicad','schematic','KiCad schematic','Editable schematic with embedded generic symbols · KICAD_SCH'],
-    ['netlist','netlist','KiCad XML netlist','Component references, pins and named connections · XML'],
-    ['svg','file','Schematic drawing','Scalable drawing with net labels · SVG']
-  ].map(([id,symbol,title,desc])=>choice('export-'+id,symbol,title,desc)).join(''));
+
+function help() {
+  const pairs=[...TOOLS.map(([,name,key])=>[key,name]),['F','Fit board'],['Enter','Finish a trace or pour'],['Space + drag','Pan'],
+    ['Ctrl + Z','Undo'],['Ctrl + Shift + Z','Redo'],['Ctrl + S','Export project backup']];
+  modal('Keyboard shortcuts',`<div class="shortcut-list">${pairs.map(([key,label])=>`<kbd>${key}</kbd><span>${label}</span>`).join('')}</div>`,button('close','Close'));
 }
-async function exportFile(format){
-  const files={kicad:['.kicad_sch','text/plain',()=>exportKiCad(project,graph)],netlist:['.xml','application/xml',()=>exportNetlist(project,graph)],svg:['.svg','image/svg+xml',()=>schematicSVG(project,graph)],project:['.tracematrix.json','application/json',()=>serializeProject(project)]};
-  const [ext,mime,make]=files[format];download(downloadName(project.name)+ext,await make(),mime);if($('#modal').open)close();toast('Exported '+ext.slice(1)+' file');
-}
-function guide(){
-  modal('Workbench guide',`<ol class="instructions"><li><strong>Import your source.</strong> Assign Gerber copper and plated drills to layers, or import front and back board photos at their physical width. Use a mirrored bottom image for a common top view.</li><li><strong>Trace and clean up.</strong> Select a reference to align it in the inspector. Auto trace estimates copper. Use Select to move objects or drag outline vertices. Choose Cut copper area to separate an accidental bridge. Edit a footprint’s pin layout to align pads with the reference.</li><li><strong>Review the circuit.</strong> Select copper to name its net. Open Netlist to inspect touching copper and review naming conflicts. Through vias connect all copper layers they touch.</li><li><strong>Export your work.</strong> Download a project backup, a KiCad schematic, an XML netlist, or an SVG drawing. Projects autosave in this browser.</li></ol><h3>Keyboard shortcuts</h3><div class="shortcuts">${[...TOOLS.map(t=>[t[2],t[1]]),['F','Fit board'],['Enter','Finish geometry'],['Esc','Cancel drawing'],['Del','Delete selection'],['Ctrl Z','Undo'],['Ctrl Shift Z','Redo']].map(([k,l])=>'<div><kbd>'+k+'</kbd>'+l+'</div>').join('')}</div>`,button('close','Done',null,'btn primary'));
-}
-const fileActions=wireFiles({project:()=>project,graph:()=>graph,state:()=>state,openProject,commit,close,selectTemplate,showBoard:()=>setTab('board')});
-const actions={
-  ...fileActions,...pinEditor({selected:()=>project.objects.find(o=>o.id===state.selectedId),apply:part=>commit({...project,objects:project.objects.map(o=>o.id===part.id?part:o)})}),close,help:guide,library,projects,new:newBoard,export:exportDialog,undo,redo,
-  workspace:()=>{if($('#modal').open)close();setTab('board')},
-  'load-demo':id=>{const p=freshDemo(id);p.id=uid();openProject(p);close();toast('Opened '+p.name+' demo')},
-  'open-saved':async id=>{const p=(await savedProjects()).find(p=>p.id===id);if(p){openProject(p);close()}},
-  rename:()=>modal('Rename project','<form id="rename-form">'+field('name','Project name',project.name,'text','required maxlength="100"')+'</form>',button('rename-apply','Save name',null,'btn primary')),
-  'rename-apply':()=>{const f=$('#rename-form');if(!f.reportValidity())return;const name=f.elements.name.value.trim();if(!name)throw new Error('Enter a project name.');commit({...project,name});close()},
-  'create-board':()=>{const f=$('#new-board');if(!f.reportValidity())return;const d=new FormData(f);openProject(blank(d.get('name').trim()||'Untitled board',Number(d.get('layers')),Number(d.get('width')),Number(d.get('height'))));close()},
-  layer:id=>{state.layer=id;state.templateId=null;state.selectedId=null;state.highlight=null;const l=project.layers.find(l=>l.id===id);if(l.visible===false){commit({...project,layers:project.layers.map(l=>l.id===id?{...l,visible:true}:l)})}else{updateOptions();renderLayers();renderInspector()}},
-  visibility:id=>commit({...project,layers:project.layers.map(l=>l.id===id?{...l,visible:l.visible===false}:l)}),
-  silk:()=>{state.showSilk=!state.showSilk;renderLayers();updateOptions()},
-  template:selectTemplate,'template-visibility':id=>commit({...project,templates:project.templates.map(t=>t.id===id?{...t,visible:t.visible===false}:t)}),
-  'cut-area':()=>{
-    const original=project.objects.find(o=>o.id===state.selectedId);
-    if(!original)return;
-    setTool('pour');state.cutoutId=original.id;state.layer=original.layer;
-    renderLayers();renderView();updateOptions();toast('Draw a boundary around the copper to remove');
+
+const actions = {
+  ...fileActions, ...pinEditor({selected:()=>project.objects.find(o=>o.id===state.selectedId),apply:replaceObject}),
+  settings:()=>state.settingsOpen?leaveSettings():showSettings(), 'leave-settings':leaveSettings,
+  'image-adjustments':openPhotoAdjustments, 'reset-image-adjustments':photoSettings.reset,
+  'apply-image-adjustments':photoSettings.apply, 'snap-photo':photoSettings.snap,
+  'flip-photo-x':()=>photoSettings.flip('mirrorX'), 'flip-photo-y':()=>photoSettings.flip('mirrorY'),
+  'photo-mode':photoSettings.setMode, 'reset-photo-transform':photoSettings.resetTransform,
+  'cancel-image-adjustments':()=>finishPhotoAdjustments(null),
+  close, projects:projectsDialog, new:()=>boardDialog(true), 'create-board':()=>boardForm(true),
+  'board-settings':()=>boardDialog(false), 'apply-board':()=>boardForm(false),
+  'load-demo':id=>{if(DEMO_LIST.some(d=>d.id===id)){openProject(freshDemo(id));close();}},
+  'load-project':async id=>{const saved=await loadProject(id);if(saved){openProject(saved);close();}},
+  'source-mode':mode=>{
+    if(!['photo','gerber'].includes(mode)||mode===state.mode)return;
+    cancelAlignment();
+    if(mode!=='photo')setCycle(false);
+    commit({...project,sourceMode:mode});
   },
-  'remove-template':()=>commit({...project,templates:project.templates.filter(t=>t.id!==state.templateId)}),
-  tool:setTool,tab:setTab,highlight:setHighlight,'clear-highlight':()=>setHighlight(state.highlight),delete:del,place,
-  'toggle-grid':()=>{state.grid=!state.grid;renderTools();updateOptions()},'toggle-snap':()=>{state.snap=!state.snap;renderTools();updateOptions()},
-  'zoom-in':()=>board.zoomBy(1.25),'zoom-out':()=>board.zoomBy(.8),fit:()=>board.fit(),
-  'view-netlist':()=>{if($('#modal').open)close();setTab('netlist');drawers()},
-  'open-layers':()=>drawers('left'),'open-inspector':()=>drawers('right'),'close-drawers':()=>drawers()
+  align:alignmentDialog, 'start-alignment':startAlignment, 'cancel-alignment':cancelAlignment,
+  undo:()=>travel(undoStack,redoStack), redo:()=>travel(redoStack,undoStack),
+  view:switchView, inspector:pane=>{if(panes.some(([id])=>id===pane)){state.pane=pane;renderDock();}},
+  'schematic-zoom-in':()=>zoomSchematic(state.schematicZoom*1.2),
+  'schematic-zoom-out':()=>zoomSchematic(state.schematicZoom/1.2), 'schematic-fit':()=>zoomSchematic(100),
+  'use-tool':setTool, layer:setLayer, facing:changeFacing, reference:selectReference,
+  'reference-visible':id=>commit({...project,templates:project.templates.map(t=>t.id===id?{...t,visible:t.visible===false}:t)}),
+  'layer-visible':id=>commit({...project,layers:project.layers.map(l=>l.id===id?{...l,visible:l.visible===false}:l)}),
+  'remove-reference':()=>commit({...project,templates:project.templates.filter(t=>t.id!==state.templateId)}),
+  'select-object':id=>selectObject(id,true), highlight, delete:deleteObject, 'cut-area':cutArea, place:placeComponent,
+  review:()=>modal('Connectivity review',warningList(graph.warnings,'Connectivity warnings'),button('close','Close')),
+  'zoom-out':()=>board.zoomBy(.82), 'zoom-in':()=>board.zoomBy(1.22), fit:()=>board.fit(),
+  grid:()=>{state.grid=!state.grid;savePreferences(state);board.setOptions({grid:state.grid});renderCanvasControls();},
+  'toggle-panels':()=>{state.dockCollapsed=!state.dockCollapsed;renderDock();},
+  notes:notesDialog, 'save-notes':saveNotes, help, export:exportDialog,
+  ...Object.fromEntries(exportOptions.map(([id])=>['export-'+id,()=>exportFile(id)])),
 };
-for(const format of ['project','kicad','svg','netlist'])actions['export-'+format]=()=>exportFile(format);
-async function invoke(action,id,el){
-  const run=actions[action];if(!run)return;
-  try{
-    const result=run(id);
-    if(result instanceof Promise){if(el?.tagName==='BUTTON')el.disabled=true;try{await result}finally{if(el?.isConnected)el.disabled=false}}
-  }catch(err){showError(err)}
+
+async function invoke(name,id) {
+  if(!project)return;
+  try{await actions[name]?.(id);}catch(error){showError(error);}
 }
-document.addEventListener('click',e=>{const target=e.target.closest('[data-action]');if(target&&!target.disabled)invoke(target.dataset.action,target.dataset.id,target)});
-$('#modal').addEventListener('click',e=>{if(e.target===$('#modal')){const r=e.target.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close()}});
-document.addEventListener('input',e=>{if(e.target.id==='net-search'){netSearch=e.target.value;$('#net-rows').innerHTML=netRows()}});
-document.addEventListener('change',e=>{
-  if(e.target.matches('#new-component [name=kind]')){
-    const def=footprintKinds.find(k=>k.id===e.target.value);
-    $('#new-component [name=ref]').value=nextRef(def.prefix);
-    $('#part-pin-count').innerHTML=['ic','connector'].includes(def.id)?numeric('count','Number of pins',def.id==='ic'?8:4,1,1).replace('required','max="128" required'):'';
+
+document.addEventListener('click',event=>{
+  const action=event.target.closest('[data-action]');
+  if(action&&!action.disabled)invoke(action.dataset.action,action.dataset.id);
+});
+
+document.addEventListener('input',event=>{
+  const target=event.target;
+  if(target.id==='inspector-search'){
+    state.search[state.pane]=target.value;
+    $('#inspector-rows').innerHTML=explorerRows(project,graph,state,state.pane);
+  }else if(target.id==='report-search'){
+    state.search.report=target.value;
+    $('#net-table-body').innerHTML=netTable(graph,target.value);
+  }else if(target.id==='photo-mix'){
+    if(state.cycle){setCycle(false);$('#cycle-photos').checked=false;}
+    if(state.facing!=='all'){
+      state.facing='all';
+      renderCanvasControls();
+      board.setOptions(boardOptions());
+    }
+    updateMix(Number(target.value));
   }
 });
-document.addEventListener('submit',e=>{
-  e.preventDefault();const f=e.target,d=new FormData(f);
-  try{
-    if(f.id==='object-editor'){
-      const o=project.objects.find(o=>o.id===state.selectedId);if(!o)return;
-      const changed={...o};
-      for(const [k,v] of d){
-        if(k.startsWith('pin'))continue;
-        changed[k]=['width','diameter','drill','w','h','x','y'].includes(k)?Number(v):v.trim();
-      }
-      if(changed.type==='via'&&changed.drill>changed.diameter)throw new Error('The drill must fit inside the via land.');
-      if(changed.type==='component'){
-        if(!changed.ref||project.objects.some(other=>other.id!==o.id&&other.ref===changed.ref))throw new Error('Enter a unique component reference.');
-        changed.pins=o.pins.map((pin,i)=>({...pin,x:pin.x+changed.x-o.x,y:pin.y+changed.y-o.y,netName:String(d.get('pin'+i)||'').trim()}));
-      }
-      commit({...project,objects:project.objects.map(obj=>obj.id===o.id?changed:obj)});toast('Object updated');
-    }else if(f.id==='template-editor'){
-      const t=project.templates.find(t=>t.id===state.templateId),u={...t,opacity:Number(d.get('opacity'))};
-      if(t.kind!=='gerber')Object.assign(u,{layer:d.get('layer'),x:Number(d.get('x')),y:Number(d.get('y')),width:Number(d.get('width')),height:t.height*Number(d.get('width'))/t.width,mirrorX:d.has('mirrorX'),rotation:Number(d.get('rotation'))});
-      commit({...project,templates:project.templates.map(ref=>ref.id===t.id?u:ref)});toast('Reference updated');
-    }else if(f.id==='tool-settings'){
-      const newSettings=Object.fromEntries([...d].map(([k,v])=>[k,Number(v)]));
-      if(newSettings.viaDrill>newSettings.viaDiameter)throw new Error('The drill must fit inside the via land.');
-      Object.assign(state,newSettings);updateOptions();toast('Tool settings updated');
-    }else{
-      const formActions={'pin-layout-form':'pins-apply','new-board':'create-board','new-component':'place','rename-form':'rename-apply','import-options':'import-apply','trace-options':'trace-run'};
-      invoke(formActions[f.id]);
-    }
-  }catch(err){showError(err)}
+
+document.addEventListener('change',event=>{
+  const target=event.target;
+  if(target.id==='cycle-photos'){
+    if(target.checked&&state.facing!=='all')changeFacing('all');
+    setCycle(target.checked);
+    if($('#cycle-photos'))$('#cycle-photos').checked=state.cycle;
+  }else if(target.dataset.showType){
+    state.hiddenTypes=target.checked?state.hiddenTypes.filter(type=>type!==target.dataset.showType):[...state.hiddenTypes,target.dataset.showType];
+    board.setOptions({hiddenTypes:state.hiddenTypes});
+  }else if(['show-refs','show-silk','show-snap'].includes(target.id)){
+    const option={'show-refs':'showTemplates','show-silk':'showSilk','show-snap':'snap'}[target.id];
+    state[option]=target.checked;
+    if(option==='snap')savePreferences(state);
+    board.setOptions({[option]:target.checked});
+  }else if(target.form?.id==='editor-settings-form'){
+    if(!target.reportValidity())return;
+    state[target.name]=target.type==='checkbox'?target.checked:target.valueAsNumber;
+    savePreferences(state);
+    board.setOptions({[target.name]:state[target.name]});
+  }else if(target.name==='resistorStyle' && target.closest('#symbol-settings')){
+    state.resistorStyle=target.value;
+    savePreferences(state);
+  }else if(target.form?.id==='new-component'&&target.name==='kind'){
+    const kind=footprintKinds.find(k=>k.id===target.value);
+    target.form.elements.ref.value=nextRef(kind.prefix);
+    $('#part-pin-count').innerHTML=pinCountField(kind.id);
+    $('#part-symbol').innerHTML=symbolPreview(kind.id,state.resistorStyle);
+  }
 });
-window.addEventListener('keydown',e=>{
-  if($('#modal').open||e.target.closest?.('input,select,textarea,[contenteditable=true]'))return;
-  const key=e.key.toLowerCase();
-  if(e.ctrlKey||e.metaKey){
-    if(key==='z'||key==='y'){e.preventDefault();if(key==='y'||e.shiftKey)redo();else undo()}
-    if(key==='s'){e.preventDefault();invoke('export-project')}
+
+document.addEventListener('toggle',event=>{
+  if(event.target.matches('.annotation-filter details')&&event.target.isConnected)state.filtersOpen=event.target.open;
+},true);
+
+document.addEventListener('submit',event=>{
+  event.preventDefault();
+  const form=event.target;
+  try{
+    if(form.id==='object-editor')updateObject(form);
+    else if(form.id==='reference-editor')updateReference(form);
+    else if(form.id==='tool-settings'){
+      const edited=Object.fromEntries([...new FormData(form)].map(([key,value])=>[key,Number(value)]));
+      if(edited.viaDrill>edited.viaDiameter)throw new Error('The drill must fit inside the via land.');
+      Object.assign(state,edited);
+      board.setOptions(edited);
+      toast('Tool settings updated');
+    }else{
+      const action={'notes-form':'save-notes','alignment-form':'start-alignment','pin-layout-form':'pins-apply',
+        'photo-adjustment-form':'apply-image-adjustments',
+        'new-board':'create-board','board-settings':'apply-board','new-component':'place',
+        'import-options':'import-apply','trace-options':'trace-run'}[form.id];
+      if(action)invoke(action);
+    }
+  }catch(error){showError(error);}
+});
+
+window.addEventListener('keydown',event=>{
+  if(!project||$('#modal').open)return;
+  const key=event.key.toLowerCase();
+  if(key==='escape'&&state.photoEditing&&!state.settingsOpen){finishPhotoAdjustments(null);return;}
+  if(event.target.closest?.('input, select, textarea, [contenteditable]'))return;
+  if(event.ctrlKey||event.metaKey){
+    if(key==='z'||key==='y'){
+      event.preventDefault();
+      invoke(key==='y'||event.shiftKey?'redo':'undo');
+    }else if(key==='s'){event.preventDefault();invoke('export-project');}
     return;
   }
-  if(key==='?'){guide();return}
-  if(key==='escape'&&state.cutoutId){setTool('select');return}
-  if(state.tab!=='board')return;
-  const tool=TOOLS.find(t=>t[2].toLowerCase()===key);
-  if(tool){e.preventDefault();setTool(tool[0])}else if(key==='f'){board.fit()}else if(key==='delete'||key==='backspace'){e.preventDefault();del()}
+  if(key==='escape'){
+    if(state.settingsOpen)leaveSettings();
+    else if(state.alignment)cancelAlignment();
+    else if(state.cutoutId)setTool('select');
+    return;
+  }
+  if(key==='?'){help();return;}
+  if(state.settingsOpen)return;
+  if(event.target.closest?.('.schematic-item')&&['enter',' '].includes(key)){
+    event.preventDefault();
+    selectObject(event.target.closest('.schematic-item').dataset.id,true);
+    return;
+  }
+  if(state.view!=='board')return;
+  if(state.photoEditing)photoSettings.keydown(event);
+  const tool=TOOLS.find(([, ,shortcut])=>shortcut.toLowerCase()===key);
+  if(tool){event.preventDefault();setTool(tool[0]);}
+  else if(key==='f'){event.preventDefault();board.fit();}
+  else if(['delete','backspace'].includes(key)&&!state.photoEditing){event.preventDefault();deleteObject();}
 });
-try{openProject(await lastProject()||freshDemo('sensor-interface'))}catch{openProject(freshDemo('sensor-interface'))}
+
+const restored=await lastProject().catch(()=>null);
+openProject(restored??freshDemo('sensor-interface'));
