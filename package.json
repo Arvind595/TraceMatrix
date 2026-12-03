@@ -1,0 +1,15 @@
+{
+  "name": "tracematrix",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local-first PCB reverse engineering workbench",
+  "scripts": {
+    "start": "node scripts/serve.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "build": "node scripts/build.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
