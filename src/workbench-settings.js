@@ -22,6 +22,10 @@ export function savePreferences({grid,snap,gridSize,resistorStyle}) {
   }
 }
 
+export function resetPreferences() {
+  localStorage.removeItem(storageKey);
+}
+
 export function settingsPage(state) {
   const styles=[['ansi','ANSI','Zigzag resistor'],['iec','IEC','Rectangular resistor']];
   return `<div class="settings-content">
@@ -45,6 +49,11 @@ export function settingsPage(state) {
         <input type="radio" name="resistorStyle" value="${style}" ${state.resistorStyle===style?'checked':''}>
         ${symbolPreview('resistor',style)}<span><strong>${title}</strong><small>${description}</small></span></label>`).join('')}
       </fieldset>
+    </section>
+    <section class="settings-card" aria-labelledby="settings-storage-title">
+      <h2 id="settings-storage-title">Local storage</h2>
+      <p class="subtle">TraceMatrix saves projects and preferences in this browser.</p>
+      ${button('reset-storage','Reset local web cache','trash','btn danger')}
     </section>
   </div>`;
 }

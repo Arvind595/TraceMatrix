@@ -51,6 +51,15 @@ export const savedProjects=()=>read('boards',s=>s.getAll());
 export async function lastProject(){
   const id=await read('settings',s=>s.get('active'));return id?loadProject(id):null;
 }
+export async function clearSavedProjects(){
+  const database=await db();
+  return new Promise((resolve,reject)=>{
+    const tx=database.transaction(['boards','settings'],'readwrite');
+    tx.objectStore('boards').clear();
+    tx.objectStore('settings').clear();
+    tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+  });
+}
 export async function saveProject(p){
   const database=await db();
   return new Promise((resolve,reject)=>{

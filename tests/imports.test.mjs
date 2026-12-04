@@ -4,6 +4,8 @@ import {guessLayer,importGerbers,gerberTemplate,estimateImage} from '../src/impo
 import {parseGerber} from '../src/gerber.js';
 import {parseDrill} from '../src/excellon.js';
 import {traceMask} from '../src/image-tracing.js';
+import {loadGerberExample} from '../src/gerber-examples.js';
+import {photoPlacement} from '../src/photo-projection.js';
 import {buildConnectivity} from '../src/copper.js';
 import {alignPhoto,assignPhotoSides} from '../src/photo-alignment.js';
 import {adjustedPhoto,photoFilter,photoLuminance,photoSettings} from '../src/photo-adjustments.js';
@@ -76,7 +78,10 @@ test('supports XNC fixed formats and rejects unknown spans and unsupported Gerbe
   await assert.rejects(importGerbers([{layer,text:head+'%SRX2Y1I10J0*%'+flash}]),/Unsupported/);
   assert.equal(guessLayer('device-F_Cu.gbr'),'top');
   assert.equal(guessLayer('board-In2_Cu.gbr'),'inner2');
-  assert.equal(guessLayer('device-NPTH.drl'),null);
+  assert.equal(guessLayer('device-NPTH.drl'),'npth');
+  assert.equal(guessLayer('PCB-F_Mask.gbr'),'top-mask');
+  assert.equal(guessLayer('PCB-B_Silkscreen.gbr'),'bottom-silk');
+  assert.equal(guessLayer('Gerber_BoardOutlineLayer.GKO'),'outline');
 });
 
 test('checks plated drill spans against the physical stack even when one inner file is omitted',async()=>{
@@ -114,11 +119,12 @@ test('photo placement keeps the aspect ratio and preserves appearance until edit
   const settings=photoSettings(photo);
   assert.equal(adjustedPhoto(photo,settings),photo);
   assert.deepEqual(adjustedPhoto(photo,{...settings,x:-2,width:30,rotation:12,mirrorX:true}),
-    {...photo,x:-2,width:30,height:18,rotation:12,mirrorX:true});
+    {...photo,x:-2,width:30,height:18,rotation:12,mirrorX:true,placementOrigin:photoPlacement(photo)});
   const lighter=adjustedPhoto(photo,{...settings,brightness:140});
   assert.equal(lighter.width,photo.width);
   assert.equal(lighter.adjustments.brightness,140);
   assert.equal(lighter.adjustments.contrast,110);
+  assert.equal(lighter.placementOrigin,undefined);
 });
 
 test('aligns an already mirrored and rotated photo around its drawn center',()=>{
@@ -187,4 +193,31 @@ test('the threshold mask follows a rotated reference around its physical center'
   const result=traceMask(Uint8Array.from([1,0]),2,1,{layer:'top',width:4,height:2,x:10,y:20,rotation:90},{minPixels:1});
   const corners=result.objects[0].contours[0].map(pt=>pt.map(Math.round));
   assert.deepEqual(corners,[[13,19],[13,21],[11,21],[11,19]]);
+});
+
+test('the default EasyEDA example loads copper and plated drills, with an empty companion drill file',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const read=url=>readFile(url,'utf8');
+  const {project,warnings}=await loadGerberExample(undefined,false,read);
+  assert.equal(project.name,'Example Gerber');
+  assert.equal(project.layers.length,2);
+  assert.equal(project.objects.length,400);
+  assert.deepEqual(project.layers.map(l=>l.color),['#FF0000','#0000FF']);
+  assert.deepEqual(Object.fromEntries(project.artwork.map(layer=>[layer.id,layer.objects.length])),
+    {'top-silk':844,'bottom-silk':443,'top-mask':85,'bottom-mask':85,outline:4,npth:4});
+  const npth=project.artwork.find(l=>l.id==='npth').objects[0];
+  assert.ok(Math.abs(npth.x-4.53492)<1e-6);
+  assert.ok(Math.abs(npth.y-4.53492)<1e-6);
+  const {parseProject,serializeProject}=await import('../src/project-file.js');
+  assert.deepEqual(parseProject(await serializeProject(project)).artwork,project.artwork);
+  assert.equal(project.objects.filter(o=>o.type==='via').length,51);
+  assert.equal(buildConnectivity(project).nets.length,65);
+  assert.ok(warnings.some(w=>w.includes('Empty plated drill file skipped')));
+  const reference=await loadGerberExample(undefined,true,read);
+  assert.deepEqual(reference.project.templates.map(t=>t.layer),['top','bottom']);
+  assert.match(decodeURIComponent(reference.project.templates[0].src),/#FF0000/);
+  assert.equal(reference.project.artwork.length,6);
+  assert.equal(reference.project.objects.length,51);
+  const restored=await Promise.all(reference.project.templates.map(template=>estimateImage(template)));
+  assert.equal(restored.flatMap(r=>r.objects).length,349);
 });

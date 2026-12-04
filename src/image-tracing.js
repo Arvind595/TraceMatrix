@@ -2,7 +2,7 @@ import {objectId,positive,objectPolygons,pourObjects,transformPoly} from './impo
 import {photoLuminance} from './photo-adjustments.js';
 import {photoProjection} from './photo-projection.js';
 
-function loadImage(src) {
+export function loadImage(src) {
   return new Promise((resolve,reject)=>{
     const url=new URL(src,document.baseURI);
     if (!/^data:image\/(?:png|jpeg|webp|svg\+xml)[;,]/i.test(url.href)

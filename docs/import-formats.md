@@ -8,7 +8,7 @@ Standard RS-274X coordinates, inch and metric units, circular and rectangular dr
 
 Dark and clear operations are evaluated in file order. A clear area can carve holes in earlier copper or split it into independent islands. Later dark artwork can refill part of a clearance. Polygon edges bound actual copper for connectivity extraction, including thermal relief spokes.
 
-For panelized files with step-repeat or aperture blocks, legacy negative film, moiré macros, or unsupported plot instructions, export flattened positive RS-274X artwork for the individual board. The importer reports unsupported commands and identifies the affected filename. Solder mask, silkscreen and mechanical artwork should be left out of the copper layer assignments. File naming varies by CAD package, so review the proposed layer assignments.
+For panelized files with step-repeat or aperture blocks, legacy negative film, moiré macros, or unsupported plot instructions, export flattened positive RS-274X artwork for the individual board. The importer reports unsupported commands and identifies the affected filename. Assign solder mask, silkscreen, paste mask, the board outline, and mechanical artwork to their own fabrication layers. They share the copper coordinate system and can be isolated using the tabs below the PCB. Solder mask images show the openings and start hidden in the overlay. Layer colors follow EasyEDA Standard. Review the proposed assignments when your CAD package uses custom filenames. [EasyEDA layer colors](https://docs.easyeda.com/en/DocumentFormat/3-EasyEDA-PCB-File-Format/index.html)
 
 Artwork can be kept as an aligned tracing template. Converting a Gerber template into editable copper uses its stored vector shapes.
 
@@ -16,7 +16,7 @@ Artwork can be kept as an aligned tracing template. Converting a Gerber template
 
 Select Excellon files containing circular plated through holes. Decimal inch or metric coordinates provide the clearest interchange. Fixed-point files need their digit format and zero convention in the header. For Excellon, LZ retains leading zeros and TZ retains trailing zeros. KiCad's decimal Excellon export and separate plated and non-plated drill files work well. [KiCad drill export guide](https://docs.kicad.org/9.0/en/getting_started_in_kicad/getting_started_in_kicad.html)
 
-The drill diameter models the conducting barrel's contact boundary. Surrounding flashed copper on each layer supplies its annular land. A drill file without plating or span metadata must be assigned to through drills only when its provenance establishes that its hits are plated and full-span. Recognized blind, buried and non-plated files are rejected. Identified non-plated tools and routed slots are skipped with a message.
+The drill diameter models the conducting barrel's contact boundary. Surrounding flashed copper on each layer supplies its annular land. A drill file without plating or span metadata must be assigned to through drills only when its provenance establishes that its hits are plated and full-span. Recognized blind and buried drill files are excluded. Round non-plated holes from a separate Excellon file are displayed on the **Non-plated Drills** layer and excluded from connectivity. Identified non-plated tools in plated drill files and unsupported slots are skipped with a message.
 
 ## Board photographs and scans
 

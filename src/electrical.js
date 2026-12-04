@@ -1,4 +1,5 @@
 import { buildConnectivity } from './copper.js';
+import {componentIconURL} from './component-icons.js';
 export { buildConnectivity };
 
 export const footprintKinds = [
@@ -50,13 +51,20 @@ export function makeComponent(kind,x,y,layer='top',ref,value,pinCount) {
   }));
   return {id:uuid(),type:'component',kind,x,y,layer,ref:ref||def.prefix+'1',value:value??def.label,pins};
 }
+export function makeCustomComponent(symbol,x,y,layer,ref,value=symbol.name) {
+  const part=makeComponent('ic',x,y,layer,ref,value,symbol.pins.length);
+  part.kind='custom';
+  part.pins=part.pins.map((pin,i)=>({...pin,number:symbol.pins[i].number,name:symbol.pins[i].name,symbolSide:symbol.pins[i].side}));
+  return part;
+}
 const xml=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'})[c]);
 const qs=s=>'"'+String(s??'').replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/[\r\n\t]/g,' ')+'"';
 const num=n=>Number(n.toFixed(5));
 
 function symbolFor(comp, resistorStyle) {
   const pins=[], lines=[], arcs=[], circles=[];
-  const ordered=[...(comp.pins || [])].sort((a,b)=>String(a.number).localeCompare(String(b.number),'en',{numeric:true}));
+  const ordered=[...(comp.pins || [])];
+  if(comp.kind!=='custom')ordered.sort((a,b)=>String(a.number).localeCompare(String(b.number),'en',{numeric:true}));
   const numbers=ordered.map(p=>String(p.number));
   const add=(...points)=>lines.push(points);
   const kind=comp.kind;
@@ -104,6 +112,19 @@ function symbolFor(comp, resistorStyle) {
     add([-1.27,.45],[2.54,2.54]); add([-1.27,-.45],[2.54,-2.54]);
     add([.55,-2.1],[1.7,-2.08],[1.07,-1.16]);
     circles.push([.05,0,2.35]);
+  } else if(kind==='custom') {
+    const sides=[ordered.filter(pin=>pin.symbolSide!=='right'),ordered.filter(pin=>pin.symbolSide==='right')];
+    const height=Math.max(2.54,(Math.max(...sides.map(side=>side.length))-1)*1.27+2);
+    const longestName=Math.max(0,...ordered.map(pin=>(pin.name||'').length));
+    const edge=Math.max(5.08,Math.ceil((longestName*.65+1)/1.27)*1.27);
+    add([-edge,-height],[edge,-height],[edge,height],[-edge,height],[-edge,-height]);
+    for(const [index,group] of sides.entries()){
+      const side=index===0?-1:1;
+      for(const [row,p] of group.entries()){
+        const y=(Math.floor((group.length-1)/2)-row)*2.54;
+        pins.push({number:String(p.number),name:p.name||'~',x:side*(edge+2.54),y,side,length:2.54});
+      }
+    }
   } else {
     const single=kind==='connector', left=single?numbers.length:Math.ceil(numbers.length/2);
     const halfHeight=Math.max(2.54,left*1.27+0.6);
@@ -130,7 +151,8 @@ function layout(project, graph, resistorStyle) {
     return {comp,glyph,connections};
   });
   const longest=graph.nets.reduce((max,n)=>Math.max(max,n.name.length),10);
-  const colWidth=Math.max(60.96,Math.ceil((longest*1.4+25)/2.54)*2.54);
+  const reach=items.reduce((max,item)=>Math.max(max,...item.glyph.pins.map(p=>Math.abs(p.x)+3.81)),10.16);
+  const colWidth=Math.max(60.96,Math.ceil((longest*1.4+2*reach+4.68)/2.54)*2.54);
   const cols=Math.max(1,Math.min(3,items.length));
   let y=17.78;
   for (let i=0;i<items.length;i+=cols) {
@@ -157,12 +179,20 @@ function symbolArtwork(glyph) {
   return [...lines,...arcs,...circles].join('');
 }
 
-export function symbolPreview(kind, resistorStyle) {
+export function symbolPreview(symbol, resistorStyle) {
+  const kind=typeof symbol==='string'?symbol:symbol.kind??'custom';
+  const asset=componentIconURL(kind,resistorStyle);
+  if(asset)return `<img class="symbol-preview" src="${xml(asset)}" width="96" height="64" alt="" aria-hidden="true">`;
+
+  const custom=kind==='custom'&&typeof symbol==='object';
   const count=kind==='transistor'?3:kind==='ic'?4:2;
-  const pins=Array.from({length:count},(_,i)=>({number:String(i+1)}));
+  const pins=custom?symbol.pins.map(p=>({...p,symbolSide:p.symbolSide??p.side})):
+    Array.from({length:count},(_,i)=>({number:String(i+1)}));
   const glyph=symbolFor({kind,pins},resistorStyle);
+  const height=custom?Math.max(5,glyph.halfHeight+1):5;
+  const width=custom?Math.max(7,...glyph.pins.map(p=>Math.abs(p.x)+1)):7;
   const leads=glyph.pins.map(p=>`<path d="M${p.x} ${-p.y} H${num(p.x-p.side*p.length)}"/>`).join('');
-  return `<svg class="symbol-preview" viewBox="-7 -5 14 10" aria-hidden="true" fill="none" stroke="currentColor" stroke-width=".4" stroke-linejoin="round">${symbolArtwork(glyph)}${leads}</svg>`;
+  return `<svg class="symbol-preview" viewBox="${-width} ${-height} ${width*2} ${height*2}" aria-hidden="true" fill="none" stroke="currentColor" stroke-width=".4" stroke-linejoin="round">${symbolArtwork(glyph)}${leads}</svg>`;
 }
 
 export function schematicSVG(project,graph=buildConnectivity(project),{resistorStyle='ansi',interactive=false,selectedId,selectedNet}={}) {
@@ -234,7 +264,7 @@ export function exportKiCad(project, graph=buildConnectivity(project), {resistor
     '(title_block (title '+qs(title)+'))','(lib_symbols'];
   for(const item of items) {
     const {comp,glyph}=item;
-    const key=JSON.stringify([comp.kind,glyph.pins.map(p=>[p.number,p.name])]);
+    const key=JSON.stringify([comp.kind,glyph.pins.map(p=>[p.number,p.name,p.side])]);
     if (!libs.has(key)) {
       const base=kinds.has(comp.kind)?comp.kind:'Generic';
       const id='TraceMatrix:'+base+'_'+(libs.size+1);
