@@ -1,4 +1,7 @@
-import {subtractCopper} from './import-geometry.js';
+import {artworkLayers,copperColors} from './gerber-layers.js';
+import {rasterMaskURL,rasterRoles} from './raster-gerber.js';
+import {rasterSourceId} from './raster-masks.js';
+import {boundsOf,subtractCopper} from './import-geometry.js';
 import {photoFilter} from './photo-adjustments.js';
 import {photoProjection} from './photo-projection.js';
 // Interactive board renderer. All project geometry stays in millimetres.
@@ -38,6 +41,8 @@ function drawComponent(c,silk,onlyThrough){
   if(onlyThrough||!all.length) return pads;
   const g=c.graphic||{}, x=num(c.x),y=num(c.y), bbox={x1:Math.min(...all.map(p=>p.x)),x2:Math.max(...all.map(p=>p.x)),y1:Math.min(...all.map(p=>p.y)),y2:Math.max(...all.map(p=>p.y))};
   const style=g.style || (all.length>2?'ic':(c.kind||'resistor'));
+  if(style==='marker')return pads+(silk?textAt(x,y-1,c.ref,1.05,
+    'fill="'+silkColor+'" text-anchor="middle"'):'');
   const wide=bbox.x2-bbox.x1,high=bbox.y2-bbox.y1;
   const w=num(g.w,Math.max(1,all.length>2?wide-1.1:wide*.8)),h=num(g.h,Math.max(1,all.length>2?high-.3:high*.8));
   const l=x-w/2,t=y-h/2,r=x+w/2,b=y+h/2, cream=silkColor;
@@ -109,19 +114,20 @@ function withVertex(o,ring,i,p){
   if(o.type==='track')return {...o,points:o.points.map((old,k)=>k===i?p:old)};
   return {...o,contours:o.contours.map((poly,j)=>j===ring?poly.map((old,k)=>k===i?p:old):poly)};
 }
-function artwork(o,color,showSilk,onlyThrough){
+function artwork(o,color,showSilk,onlyThrough,solid=false){
   switch(o.type){
     case 'track': {
       const d=path(o.points||[]), w=Math.max(.03,num(o.width,.4));
-      return '<path d="'+d+'" fill="none" stroke="'+color+'" stroke-width="'+w+'" stroke-linecap="round" stroke-linejoin="round"/><path d="'+d+'" fill="none" stroke="transparent" stroke-width="'+Math.max(w,1)+'" stroke-linecap="round" pointer-events="stroke"/>';
+      const line='<path d="'+d+'" fill="none" stroke="'+color+'" stroke-width="'+w+'" stroke-linecap="round" stroke-linejoin="round"/>';
+      return solid?line:line+'<path d="'+d+'" fill="none" stroke="transparent" stroke-width="'+Math.max(w,1)+'" stroke-linecap="round" pointer-events="stroke"/>';
     }
     case 'pad':
       if(o.testPoint) return land(o,'#f0bb70','stroke="#523723" stroke-width=".12"')+circle(o.x,o.y,Math.min(o.w,o.h)*.2,'fill="#432b26" pointer-events="none"');
       return o.through?platedPad(o):land(o,color);
-    case 'pour':return '<path d="'+(o.contours||[]).map(c=>path(c)+'Z').join(' ')+'" fill="'+color+'" fill-rule="evenodd" fill-opacity="'+(o.demoTint?'.047':'.59')+'" stroke="'+color+'" stroke-opacity="'+(o.demoTint?'.18':'.65')+'" stroke-width=".075"/>';
+    case 'pour':return '<path d="'+(o.contours||[]).map(c=>path(c)+'Z').join(' ')+'" fill="'+color+'" fill-rule="evenodd" fill-opacity="'+(solid?'1':o.demoTint?'.047':'.59')+'" stroke="'+color+'" stroke-opacity="'+(o.demoTint?'.18':'.65')+'" stroke-width=".075"/>';
     case 'via':{
       const r=Math.max(.05,num(o.diameter,1)/2);
-      return circle(o.x,o.y,r,'fill="#c1ae78" stroke="#4e6448" stroke-width=".095"')+circle(o.x,o.y,num(o.drill,r*.85)/2,'fill="#16261f"');
+      return circle(o.x,o.y,r,'fill="'+color+'" stroke="#5c5b58" stroke-width=".095"')+circle(o.x,o.y,num(o.drill,r*.85)/2,'fill="#10151d"');
     }
     case 'component':return drawComponent(o,showSilk,onlyThrough);
     default:return '';
@@ -163,12 +169,12 @@ export function createBoard(host,callbacks={}){
     <pattern id="${scope}-cross" width="80" height="80" patternUnits="userSpaceOnUse"><path d="M0 3V0h3M-3 0H0V-3" fill="none" stroke="#56625b" stroke-width=".7"/></pattern>
     <pattern id="${scope}-laminate" width=".53" height=".53" patternUnits="userSpaceOnUse" patternTransform="rotate(35)"><path d="M0 0V.53" stroke="#89aa73" opacity=".11" stroke-width=".075"/></pattern>
     <pattern id="${scope}-photo-grid" patternUnits="userSpaceOnUse"><path fill="none" stroke="#11232e" stroke-width="1.8" opacity=".32"/><path fill="none" stroke="#e7fff8" stroke-width=".65" opacity=".62"/></pattern>
-    </defs><g data-grid></g><g data-view><g data-base></g><g data-references></g><g data-board></g><g data-selection></g><g data-preview></g></g>
+    </defs><g data-grid></g><g data-view><g data-base></g><g data-references></g><g data-raster-copper pointer-events="none"></g><g data-board></g><g data-fabrication pointer-events="none"></g><g data-selection></g><g data-preview></g></g>
     <rect data-photo-grid width="100%" height="100%" fill="url(#${scope}-photo-grid)" pointer-events="none" style="display:none"/>
     <g data-rulers pointer-events="none"></g>`;
   const group=key=>svg.querySelector('[data-'+key+']');
   const view=group('view'),drawing=group('board'),sel=group('selection'),preview=group('preview'),rulers=group('rulers'),gridEl=group('grid');
-  const baseLayer=group('base'),photoLayer=group('references'),photoGrid=group('photo-grid');
+  const baseLayer=group('base'),photoLayer=group('references'),photoGrid=group('photo-grid'),fabrication=group('fabrication'),rasterCopper=group('raster-copper');
   const photoGridPattern=svg.querySelector('#'+scope+'-photo-grid');
   const dot=svg.querySelector('#'+scope+'-dot'),cross=svg.querySelector('#'+scope+'-cross');
   gridEl.innerHTML=rect(0,0,1,1,'fill="url(#'+scope+'-dot)"')+rect(0,0,1,1,'fill="url(#'+scope+'-cross)"');
@@ -213,6 +219,18 @@ export function createBoard(host,callbacks={}){
     width=Math.max(1,host.clientWidth);height=Math.max(1,host.clientHeight);
     if(width<=1||height<=1)return;
     let bw=Math.max(1,num(project.width,84)),bh=Math.max(1,num(project.height,54)),cx=bw/2,cy=bh/2;
+    if(project.artwork?.length||project.rasterLayers?.length){
+      let left=0,top=0,right=bw,bottom=bh;
+      for(const layer of project.artwork??[])for(const object of layer.objects){
+        const [x0,y0,x1,y1]=boundsOf(object);
+        left=Math.min(left,x0);top=Math.min(top,y0);right=Math.max(right,x1);bottom=Math.max(bottom,y1);
+      }
+      for(const layer of project.rasterLayers??[]){
+        left=Math.min(left,layer.x);top=Math.min(top,layer.y);
+        right=Math.max(right,layer.x+layer.width);bottom=Math.max(bottom,layer.y+layer.height);
+      }
+      bw=right-left;bh=bottom-top;cx=(left+right)/2;cy=(top+bottom)/2;
+    }
     const ref=opt.alignmentTemplate;
     if(ref){
       const {point}=photoProjection(ref);
@@ -305,12 +323,14 @@ export function createBoard(host,callbacks={}){
     const shape='rx="'+radius+'"';
     const base=rect(.4,.65,bw,bh,shape+' fill="#0b1220"')+rect(0,0,bw,bh,shape+' fill="#18504b" stroke="#79a99a" stroke-width=".24"')+rect(.17,.17,bw-.34,bh-.34,shape+' fill="url(#'+scope+'-laminate)"')+rect(.54,.54,bw-1.08,bh-1.08,'rx="'+Math.max(.05,radius-.4)+'" fill="none" stroke="#66a69d" stroke-width=".10"');
     paintReferences();
-    baseLayer.innerHTML=opt.alignmentTemplate?'':base;
+    baseLayer.innerHTML=opt.alignmentTemplate||opt.artworkFocus||project.rasterLayers?.some(l=>l.id==='outline')||project.artwork?.some(l=>l.id==='outline')?'':base;
+    paintFabrication();
     if(opt.alignmentTemplate){
       drawing.innerHTML='';showSelection();drawPreview();return;
     }
     const objs=project.objects||[];
-    const layers=['inner2','inner1','bottom','top'];
+    const layers=['inner2','inner1','bottom','top'].filter(layer=>layer!==opt.layer);
+    layers.push(opt.layer);
     const highlighted=new Set(opt.highlightIds||[]);
     let art='';
     const add=(o,c,onlyThrough=false)=>{
@@ -329,15 +349,46 @@ export function createBoard(host,callbacks={}){
     }
     if(layers.some(visible)){
       for(const o of objs){
-        if(o.type==='via'||(o.type==='pad'&&o.layer==='all'))add(o,'#cdbd87');
+        if(o.type==='via'||(o.type==='pad'&&o.layer==='all'))add(o,(project.artwork||project.rasterLayers)?'#C0C0C0':'#cdbd87');
       }
       for(const o of objs)if(o.type==='component'){
         const show=visible(o.layer)||o.layer==='all';
         if(show||o.pins?.some(p=>p.through))add(o,color(o.layer),!show);
       }
     }
-    drawing.innerHTML=art+mountingHoles(project.holes||[],opt.showSilk)+(opt.showSilk&&visible('top')?silkscreen(project.silk||[]): '');
+    drawing.innerHTML=art+(opt.artworkFocus?'':mountingHoles(project.holes||[],opt.showSilk))+(opt.showSilk&&visible('top')?silkscreen(project.silk||[]): '');
     showSelection();drawPreview();
+  }
+  function paintFabrication(){
+    if(opt.alignmentTemplate||opt.photoPreview){fabrication.replaceChildren();rasterCopper.replaceChildren();return;}
+    const raster=(project.rasterLayers??[]).filter(layer=>{
+      if(opt.artworkFocus)return layer.id===opt.artworkFocus;
+      const {side}=rasterRoles[layer.id];
+      if(Object.hasOwn(copperColors,layer.id))return visible(layer.id)&&opt.showTemplates&&!(opt.highlightIds?.length);
+      return layer.visible!==false&&(!side||opt.facing==='all'||side===opt.facing)&&
+        (!layer.id.endsWith('-silk')||opt.showSilk!==false);
+    });
+    const image=(layer,opacity)=>`<image data-raster-layer="${layer.id}" x="${layer.x}" y="${layer.y}" width="${layer.width}" height="${layer.height}"
+      opacity="${opacity}" preserveAspectRatio="none" href="${rasterMaskURL(layer)}"/>`;
+    rasterCopper.innerHTML=raster.filter(l=>Object.hasOwn(copperColors,l.id))
+      .sort((a,b)=>Number(a.id===opt.layer)-Number(b.id===opt.layer))
+      .map(l=>image(l,project.objects.some(o=>o.sourceTemplateId===rasterSourceId) ? .27 : opt.facing==='all' ? .8 : 1)).join('');
+    const layers=(project.artwork??[]).filter(layer=>{
+      if(opt.artworkFocus)return layer.id===opt.artworkFocus;
+      const {side}=artworkLayers[layer.id];
+      const showSilk=!layer.id.endsWith('-silk')||opt.showSilk!==false;
+      return showSilk&&layer.visible!==false&&(!side||opt.facing==='all'||side===opt.facing);
+    });
+    const [back,front]=opt.layer==='bottom'?['top','bottom']:['bottom','top'];
+    const order=[back+'-mask',front+'-mask',back+'-paste',front+'-paste',back+'-silk',front+'-silk','outline','mechanical','npth'];
+    fabrication.innerHTML=layers.sort((a,b)=>order.indexOf(a.id)-order.indexOf(b.id)).map(layer=>{
+      const {color}=artworkLayers[layer.id];
+      const opacity=!opt.artworkFocus&&layer.id.endsWith('-mask') ? .48 : 1;
+      const shapes=layer.objects.map(o=>layer.id==='npth'?
+        circle(o.x,o.y,o.w/2,`fill="#10151d" stroke="${color}" stroke-width=".12"`):
+        artwork(o,color,false,false,true)).join('');
+      return `<g data-artwork-layer="${layer.id}" opacity="${opacity}">${shapes}</g>`;
+    }).join('')+raster.filter(l=>!Object.hasOwn(copperColors,l.id)).map(l=>image(l,l.id.endsWith('-mask')&&!opt.artworkFocus ? .48 : 1)).join('');
   }
   function objectGroup(objectId){return [...drawing.querySelectorAll('[data-id]')].find(el=>el.dataset.id===objectId);}
   function showSelection(){
@@ -443,6 +494,7 @@ export function createBoard(host,callbacks={}){
     }else if(opt.tool==='erase'){
       if(target)commit(project.objects.filter(o=>o.id!==target),null);
     }else if(opt.tool==='component'){
+      if(!visible(opt.layer)){callbacks.onMessage?.('Show the active layer to place a component.');return;}
       callbacks.onPlaceComponent?.(p[0],p[1],opt.layer);
     }else if(opt.tool==='track'||opt.tool==='pour'){
       if(!visible(opt.layer)){callbacks.onMessage?.('Show the active layer to draw on it.');return;}

@@ -1,6 +1,10 @@
 import {createBoard} from './board.js';
-import {buildConnectivity, exportKiCad, exportNetlist, footprintKinds, makeComponent, schematicSVG, symbolPreview} from './electrical.js';
+import {buildConnectivity, exportKiCad, exportNetlist, schematicSVG} from './electrical.js';
 import {DEMO_LIST, getDemo} from './demos.js';
+import {componentPicker} from './component-picker.js';
+import {defaultGerber, gerberExamples, loadGerberExample, prepareGerberProject} from './gerber-examples.js';
+import {rasterFabrication,rasterRoles} from './raster-gerber.js';
+import {rasterActions} from './raster-ui.js';
 import {wireFiles, warningList} from './file-workflow.js';
 import {icon, hydrateIcons} from './icons.js';
 import {TOOLS, explorer, explorerRows, layerControls, netTable, properties, sourceControls, toolRail} from './inspector.js';
@@ -8,16 +12,16 @@ import {pinEditor} from './pins.js';
 import {alignPhoto} from './photo-alignment.js';
 import {photoAdjustmentUI} from './photo-adjustment-ui.js';
 import {adjustedPhoto,photoSettings as currentPhotoSettings} from './photo-adjustments.js';
-import {savedPreferences, savePreferences, settingsPage} from './workbench-settings.js';
+import {resetPreferences, savedPreferences, savePreferences, settingsPage} from './workbench-settings.js';
 import {serializeProject} from './project-file.js';
-import {$, blank, button, choice, download, downloadName, esc, field, lastProject, loadProject, modal,
+import {$, blank, button, choice, clearSavedProjects, download, downloadName, esc, field, lastProject, loadProject, modal,
   num, numeric, savedProjects, saveProject, selectField, showError, toast} from './shared.js';
 
 const views = [['board','PCB','board'],['schematic','Schematic','schematic'],['netlist','Netlist','netlist']];
 const panes = [['layers','Layers','layers'],['tools','Tools','settings'],['properties','Properties','sliders'],['parts','Components','component'],['nets','Nets','netlist']];
 const state = {
   view:'board', pane:'layers', mode:'gerber', layer:'top', facing:'all', tool:'select',
-  selectedId:null, templateId:null, highlight:null, cutoutId:null, alignment:null,
+  selectedId:null, templateId:null, highlight:null, cutoutId:null, alignment:null, artworkFocus:null,
   search:{nets:'',parts:'',report:''}, hiddenTypes:[], mix:45, cycle:false,
   filtersOpen:false, settingsOpen:false, photoEditing:false, showTemplates:true, showSilk:true,
   dockCollapsed:matchMedia('(max-width: 580px)').matches, schematicZoom:100,
@@ -25,7 +29,7 @@ const state = {
   ...savedPreferences(),
 };
 
-let project, graph, anchor, cycleTimer;
+let project, graph, pendingPart, cycleTimer, resetting=false;
 let undoStack = [], redoStack = [], saves = Promise.resolve(), saveOrder = 0;
 const pressed = value => `aria-pressed="${Boolean(value)}"`;
 const sourceMode = board => board.sourceMode ?? (board.templates.some(t=>t.kind!=='gerber')?'photo':'gerber');
@@ -40,7 +44,7 @@ hydrateIcons();
 const board = createBoard($('#board-host'),{
   onSelect(id){selectObject(id);},
   onChange(objects){commit({...project,objects});},
-  onPlaceComponent(x,y,layer){anchor={x,y,layer};componentDialog();},
+  onPlaceComponent:placeComponent,
   onMessage:toast,
   onStatus({x,y,zoom}){
     $('#coordinates').textContent=`X ${x.toFixed(2)}  Y ${y.toFixed(2)} mm`;
@@ -57,6 +61,7 @@ const board = createBoard($('#board-host'),{
 });
 
 function save() {
+  if(resetting)return;
   const snapshot={...project,savedAt:Date.now()}, order=++saveOrder;
   const status=$('#save-status');
   status.textContent='Saving…';
@@ -75,7 +80,8 @@ function freshDemo(id) {
   return {...demo,demoId:id,sourceMode:id==='photo-breakout'?'photo':'gerber'};
 }
 
-function openProject(next) {
+function openProject(next,{persist=true}={}) {
+  pendingPart=null;
   setCycle(false);
   photoSettings.close();
   board.cancel();
@@ -84,11 +90,12 @@ function openProject(next) {
   undoStack=[];redoStack=[];
   Object.assign(state,{
     view:'board',pane:'layers',mode:sourceMode(next),layer:next.layers.find(l=>l.visible!==false)?.id??next.layers[0].id,
-    tool:'select',facing:'all',selectedId:null,templateId:null,highlight:null,cutoutId:null,alignment:null,
+    tool:'select',facing:'all',selectedId:null,templateId:null,highlight:null,cutoutId:null,alignment:null,artworkFocus:null,
     search:{nets:'',parts:'',report:''},showTemplates:true,showSilk:true,hiddenTypes:[],mix:45,settingsOpen:false,photoEditing:false,schematicZoom:100,
   });
   render(true);
-  save();
+  if(persist)save();
+  else $('#save-status').textContent='Local session';
 }
 
 function commit(next, remember = true, fit = false) {
@@ -120,6 +127,7 @@ function travel(from,to) {
 
 function toolHint() {
   if(state.cutoutId)return 'Click a cutout boundary. Press Enter to remove the copper.';
+  if(pendingPart&&state.tool==='component')return `Click to place ${pendingPart.ref}. Press Esc to cancel.`;
   return TOOLS.find(([id])=>id===state.tool)?.[3]??'';
 }
 
@@ -130,7 +138,7 @@ function alignmentImage() {
 
 function boardOptions() {
   const net=graph.nets.find(n=>n.id===state.highlight);
-  const layers=project.layers.filter(l=>l.visible!==false&&(state.facing==='all'||state.facing===l.id));
+  const layers=state.artworkFocus?[]:project.layers.filter(l=>l.visible!==false&&(state.facing==='all'||state.facing===l.id));
   const points=state.alignment?.points??[];
   return {
     ...state, visibleLayers:layers.map(l=>l.id), highlightIds:net?.members.map(m=>m.objectId),
@@ -174,10 +182,12 @@ function renderSource() {
 }
 
 function renderTools() {
-  const target=$('#tools');
+  const target=$('#tools'),toolbar=$('#pcb-toolbar');
+  toolbar.hidden=state.view!=='board';
+  toolbar.innerHTML=toolbar.hidden?'':toolRail(state.tool,Boolean(state.alignment)||state.photoEditing);
   target.classList.toggle('document-tools',state.view!=='board');
   if(state.view==='board'){
-    target.innerHTML=toolRail(state.tool,Boolean(state.alignment)||state.photoEditing);
+    target.replaceChildren();
   }else if(state.view==='schematic'){
     target.innerHTML=`<div class="sheet-zoom">${button('schematic-zoom-out','Zoom out','minus','btn compact')}
       <output>${state.schematicZoom}%</output>${button('schematic-zoom-in','Zoom in','plus','btn compact')}</div>
@@ -195,7 +205,21 @@ function zoomSchematic(scale) {
   renderTools();
 }
 
+function renderLayerTabs() {
+  const tabs=$('#layer-tabs');
+  tabs.hidden=state.view!=='board'||state.photoEditing||Boolean(state.alignment);
+  if(tabs.hidden)return;
+  const layers=[
+    ...project.layers.map(layer=>({...layer,action:'layer',active:!state.artworkFocus&&state.layer===layer.id})),
+    ...rasterFabrication(project).map(layer=>({...rasterRoles[layer.id],id:layer.id,visible:layer.visible,action:'artwork-focus',active:state.artworkFocus===layer.id})),
+  ];
+  tabs.innerHTML=layers.map(({id,name,color,action,active,visible})=>
+    `<button type="button" data-action="${action}" data-id="${id}" ${pressed(active)} class="${visible===false?'muted':''}">
+      <i class="swatch" style="background:${esc(color)}" aria-hidden="true"></i>${esc(name)}</button>`).join('');
+}
+
 function renderCanvasControls() {
+  renderLayerTabs();
   const names=[['all','Overlay'],['top','Top'],['bottom','Bottom']];
   $('#canvas-layers').innerHTML=names.map(([id,label])=>
     `<button type="button" data-action="facing" data-id="${id}" ${pressed(id===state.facing)} ${state.alignment||id!=='all'&&!project.layers.some(l=>l.id===id)?'disabled':''}>${label}</button>`
@@ -205,7 +229,7 @@ function renderCanvasControls() {
   const ref=alignmentImage();
   const editing=state.photoEditing?photoSettings.preview():null;
   const reference=ref??editing?.reference;
-  const label=reference ? `${reference.layer==='top'?'Front':'Back'} reference` : `${layer.name} · ${state.facing==='all'?'Overlay':state.facing==='top'?'Top view':'Bottom view'}`;
+  const label=state.artworkFocus ? rasterRoles[state.artworkFocus].name : reference ? `${reference.layer==='top'?'Front':'Back'} reference` : `${layer.name} · ${state.facing==='all'?'Overlay':state.facing==='top'?'Top view':'Bottom view'}`;
   $('#canvas-message').textContent=label;
   const instruction=$('#canvas-instruction');
   instruction.hidden=!ref;
@@ -355,6 +379,9 @@ function selectReference(id) {
 
 function setTool(tool) {
   if(!TOOLS.some(([id])=>id===tool)||state.alignment||state.photoEditing)return;
+  if(tool==='component'){partActions['pick-part']();return;}
+  pendingPart=null;
+  state.artworkFocus=null;
   openBoard();
   board.cancel();
   Object.assign(state,{tool,selectedId:null,templateId:null,highlight:null,cutoutId:null});
@@ -368,14 +395,28 @@ function setLayer(id) {
   const layer=project.layers.find(l=>l.id===id);
   if(!layer||state.alignment)return;
   state.layer=id;
+  state.artworkFocus=null;
   if(state.facing!=='all'&&state.facing!==id)state.facing=['top','bottom'].includes(id)?id:'all';
   if(layer.visible===false){
     commit({...project,layers:project.layers.map(l=>l.id===id?{...l,visible:true}:l)});
   }else render();
 }
 
+function focusArtwork(id) {
+  if(state.alignment||state.photoEditing||!rasterFabrication(project).some(layer=>layer.id===id))return;
+  openBoard();
+  board.cancel();
+  pendingPart=null;
+  state.artworkFocus=state.artworkFocus===id?null:id;
+  state.selectedId=null;
+  state.highlight=null;
+  state.tool='select';
+  render();
+}
+
 function changeFacing(side) {
   if(state.alignment||!['all','top','bottom'].includes(side))return;
+  state.artworkFocus=null;
   state.facing=side;
   if(side!=='all'){
     setLayer(side);
@@ -394,6 +435,7 @@ function highlight(id) {
   state.pane='nets';
   state.tool='select';
   state.facing='all';
+  state.artworkFocus=null;
   render();
 }
 
@@ -483,8 +525,10 @@ async function projectsDialog() {
   const recent=existing.sort((a,b)=>(b.savedAt??0)-(a.savedAt??0));
   modal('Projects',`<div class="toolbar-row">${button('new','New board','plus','btn primary')}${button('import-project','Open backup','folder')}</div>
     ${recent.length?`<h3>On this device</h3>${recent.map(p=>choice('load-project','folder',p.name,`${p.layers.length} layers · ${sourceMode(p)==='photo'?'Photo':'Gerber'} mode`,`data-id="${esc(p.id)}"`)).join('')}`:''}
-    <h3>Examples</h3>${DEMO_LIST.map(d=>choice('load-demo',d.id==='photo-breakout'?'image':'board',d.name,d.description,`data-id="${d.id}"`)).join('')}
-    ${choice('gerber-example','layers','Four-layer through link','Import a real copper and drill set from KiCad.')}`,
+    <h3>Examples</h3>${choice('raster-demo','image','Example Gerber · Images','Registered image layers for copper and drill analysis.')}
+    ${Object.entries(gerberExamples).map(([id,info])=>choice('gerber-example','layers',info.name,info.description,`data-id="${id}"`)).join('')}
+    ${DEMO_LIST.map(d=>choice('load-demo',d.id==='photo-breakout'?'image':'board',d.name,d.description,`data-id="${d.id}"`)).join('')}
+    `,
     button('close','Close'));
 }
 
@@ -515,33 +559,70 @@ function nextRef(prefix) {
   return prefix+i;
 }
 
-function pinCountField(kind) {
-  return ['ic','connector'].includes(kind)?numeric('count','Number of pins',kind==='ic'?8:4,1,1).replace('required','max="128" required'):'';
-}
+const partActions=componentPicker({
+  project:()=>project, resistorStyle:()=>state.resistorStyle, nextRef,
+  save:definition=>commit({...project,customSymbols:[...(project.customSymbols??[]),definition]}),
+  arm(part){
+    openBoard();
+    board.cancel();
+    pendingPart=part;
+    Object.assign(state,{artworkFocus:null,tool:'component',selectedId:null,templateId:null,highlight:null,cutoutId:null});
+    close();
+    render();
+    $('#board-host svg').focus({preventScroll:true});
+  },
+});
 
-function componentDialog() {
-  const layer=project.layers.find(l=>l.id===anchor.layer);
-  if(layer?.visible===false){toast('Show the active layer to place a component.');return;}
-  modal('Place component',`<form id="new-component"><div class="part-picker">${selectField('kind','Footprint',footprintKinds.map(k=>[k.id,k.label]),'resistor')}
-      <div class="part-symbol" id="part-symbol" aria-label="Schematic symbol preview">${symbolPreview('resistor',state.resistorStyle)}</div></div>
-      ${field('ref','Reference',nextRef('R'),'text','required maxlength="32"')}${field('value','Value or part number','','text','maxlength="100"')}
-      <div id="part-pin-count"></div></form>`,
-    button('close','Cancel')+button('place','Place component','component','btn primary'));
-}
-
-function placeComponent() {
-  const form=$('#new-component');
-  if(!anchor||!form?.reportValidity())return;
-  const {kind,ref,value,count}=Object.fromEntries(new FormData(form));
-  const reference=ref.trim();
-  if(!reference||project.objects.some(o=>o.ref===reference))throw new Error('Enter a unique component reference.');
-  const object=makeComponent(kind,anchor.x,anchor.y,anchor.layer,reference,value.trim()||undefined,count===undefined?undefined:Number(count));
+function placeComponent(x,y,layer) {
+  if(!pendingPart){partActions['pick-part']();return;}
+  if(project.objects.some(o=>o.ref===pendingPart.ref)){
+    toast('That component reference is already in use.');
+    partActions['pick-part']();
+    return;
+  }
+  const object=pendingPart.place(x,y,layer);
+  pendingPart=null;
   state.selectedId=object.id;
   state.pane='properties';
   state.tool='select';
   commit({...project,objects:[...project.objects,object]});
-  anchor=null;
-  close();
+}
+
+function resetStorageDialog() {
+  modal('Reset local web cache',
+    '<p class="subtle">This permanently removes every TraceMatrix project and preference saved in this browser. Export any projects you want to keep before resetting.</p>',
+    button('close','Cancel')+button('confirm-reset-storage','Reset local web cache','trash','btn danger'));
+}
+
+async function resetLocalStorage() {
+  const confirm=$('[data-action="confirm-reset-storage"]');
+  if(!confirm||resetting)return;
+  resetting=true;
+  confirm.disabled=true;
+  try {
+    await saves.catch(()=>{});
+    await clearSavedProjects();
+    resetPreferences();
+    location.reload();
+  } catch(error) {
+    resetting=false;
+    confirm.disabled=false;
+    throw error;
+  }
+}
+
+function demoGuide() {
+  const counts=type=>project.objects.filter(o=>o.type===type).length;
+  const summary=project.templates.length
+    ? 'Open Restore reference copper to convert each copper layer into editable geometry.'
+    : `This two-layer EasyEDA import has ${counts('track')} track objects, ${counts('pad')} pads, ${counts('pour')} pours and ${counts('via')} plated through holes.`;
+  modal('Explore Example Gerber',
+    `<p class="subtle">${summary}</p>
+      <ol class="demo-steps"><li>Switch between <b>Top</b>, <b>Bottom</b>, and <b>Overlay</b> to compare the copper.</li>
+      <li>Open <b>Netlist</b> and select a net to highlight the connected geometry.</li>
+      <li>Use <b>Part</b> to place a stock or custom symbol. Match its pins to the board pads with <b>Edit pin layout</b>, then open <b>Schematic</b> to review them.</li></ol>
+      <p class="subtle">Use the fabrication layer tabs to inspect silkscreen, solder mask openings, the board outline, or non-plated holes. Electrical connectivity comes from copper and plated through holes.</p>`,
+    button('gerber-example','Example import options','layers')+button('demo-netlist','View netlist','netlist','btn primary'));
 }
 
 function replaceObject(object) {
@@ -655,8 +736,13 @@ function help() {
 }
 
 const actions = {
-  ...fileActions, ...pinEditor({selected:()=>project.objects.find(o=>o.id===state.selectedId),apply:replaceObject}),
+  ...fileActions, ...rasterActions({
+    project:()=>project,activeLayer:()=>state.artworkFocus??state.layer,openProject,close,commit:next=>commit(next,true,true),
+    connectivity:buildConnectivity,showBoard:openBoard,
+  }), ...partActions, ...pinEditor({selected:()=>project.objects.find(o=>o.id===state.selectedId),apply:replaceObject}),
   settings:()=>state.settingsOpen?leaveSettings():showSettings(), 'leave-settings':leaveSettings,
+  'reset-storage':resetStorageDialog, 'confirm-reset-storage':resetLocalStorage,
+  'demo-guide':demoGuide, 'demo-netlist':()=>{close();switchView('netlist');},
   'image-adjustments':openPhotoAdjustments, 'reset-image-adjustments':photoSettings.reset,
   'apply-image-adjustments':photoSettings.apply, 'snap-photo':photoSettings.snap,
   'flip-photo-x':()=>photoSettings.flip('mirrorX'), 'flip-photo-y':()=>photoSettings.flip('mirrorY'),
@@ -665,7 +751,7 @@ const actions = {
   close, projects:projectsDialog, new:()=>boardDialog(true), 'create-board':()=>boardForm(true),
   'board-settings':()=>boardDialog(false), 'apply-board':()=>boardForm(false),
   'load-demo':id=>{if(DEMO_LIST.some(d=>d.id===id)){openProject(freshDemo(id));close();}},
-  'load-project':async id=>{const saved=await loadProject(id);if(saved){openProject(saved);close();}},
+  'load-project':async id=>{const saved=await loadProject(id);if(saved){openProject(await prepareGerberProject(saved));close();}},
   'source-mode':mode=>{
     if(!['photo','gerber'].includes(mode)||mode===state.mode)return;
     cancelAlignment();
@@ -679,9 +765,15 @@ const actions = {
   'schematic-zoom-out':()=>zoomSchematic(state.schematicZoom/1.2), 'schematic-fit':()=>zoomSchematic(100),
   'use-tool':setTool, layer:setLayer, facing:changeFacing, reference:selectReference,
   'reference-visible':id=>commit({...project,templates:project.templates.map(t=>t.id===id?{...t,visible:t.visible===false}:t)}),
+  'artwork-focus':focusArtwork,
+  'artwork-visible':id=>{
+    if(state.artworkFocus===id)state.artworkFocus=null;
+    const field=project.rasterLayers?.some(layer=>layer.id===id)?'rasterLayers':'artwork';
+    commit({...project,[field]:project[field].map(layer=>layer.id===id?{...layer,visible:layer.visible===false}:layer)});
+  },
   'layer-visible':id=>commit({...project,layers:project.layers.map(l=>l.id===id?{...l,visible:l.visible===false}:l)}),
   'remove-reference':()=>commit({...project,templates:project.templates.filter(t=>t.id!==state.templateId)}),
-  'select-object':id=>selectObject(id,true), highlight, delete:deleteObject, 'cut-area':cutArea, place:placeComponent,
+  'select-object':id=>selectObject(id,true), highlight, delete:deleteObject, 'cut-area':cutArea,
   review:()=>modal('Connectivity review',warningList(graph.warnings,'Connectivity warnings'),button('close','Close')),
   'zoom-out':()=>board.zoomBy(.82), 'zoom-in':()=>board.zoomBy(1.22), fit:()=>board.fit(),
   grid:()=>{state.grid=!state.grid;savePreferences(state);board.setOptions({grid:state.grid});renderCanvasControls();},
@@ -690,14 +782,14 @@ const actions = {
   ...Object.fromEntries(exportOptions.map(([id])=>['export-'+id,()=>exportFile(id)])),
 };
 
-async function invoke(name,id) {
-  if(!project)return;
-  try{await actions[name]?.(id);}catch(error){showError(error);}
+async function invoke(name,id,control) {
+  if(!project||resetting)return;
+  try{await actions[name]?.(id,control);}catch(error){showError(error);}
 }
 
 document.addEventListener('click',event=>{
   const action=event.target.closest('[data-action]');
-  if(action&&!action.disabled)invoke(action.dataset.action,action.dataset.id);
+  if(action&&!action.disabled)invoke(action.dataset.action,action.dataset.id,action);
 });
 
 document.addEventListener('input',event=>{
@@ -741,11 +833,6 @@ document.addEventListener('change',event=>{
   }else if(target.name==='resistorStyle' && target.closest('#symbol-settings')){
     state.resistorStyle=target.value;
     savePreferences(state);
-  }else if(target.form?.id==='new-component'&&target.name==='kind'){
-    const kind=footprintKinds.find(k=>k.id===target.value);
-    target.form.elements.ref.value=nextRef(kind.prefix);
-    $('#part-pin-count').innerHTML=pinCountField(kind.id);
-    $('#part-symbol').innerHTML=symbolPreview(kind.id,state.resistorStyle);
   }
 });
 
@@ -768,15 +855,20 @@ document.addEventListener('submit',event=>{
     }else{
       const action={'notes-form':'save-notes','alignment-form':'start-alignment','pin-layout-form':'pins-apply',
         'photo-adjustment-form':'apply-image-adjustments',
-        'new-board':'create-board','board-settings':'apply-board','new-component':'place',
+        'new-board':'create-board','board-settings':'apply-board','new-component':'arm-part',
+        'custom-symbol-form':'save-custom-symbol','gerber-example-form':'open-gerber-example',
         'import-options':'import-apply','trace-options':'trace-run'}[form.id];
       if(action)invoke(action);
     }
   }catch(error){showError(error);}
 });
 
+$('#modal').addEventListener('cancel',event=>{
+  if(resetting)event.preventDefault();
+});
+
 window.addEventListener('keydown',event=>{
-  if(!project||$('#modal').open)return;
+  if(!project||resetting||$('#modal').open)return;
   const key=event.key.toLowerCase();
   if(key==='escape'&&state.photoEditing&&!state.settingsOpen){finishPhotoAdjustments(null);return;}
   if(event.target.closest?.('input, select, textarea, [contenteditable]'))return;
@@ -790,7 +882,7 @@ window.addEventListener('keydown',event=>{
   if(key==='escape'){
     if(state.settingsOpen)leaveSettings();
     else if(state.alignment)cancelAlignment();
-    else if(state.cutoutId)setTool('select');
+    else if(state.cutoutId||pendingPart||state.artworkFocus)setTool('select');
     return;
   }
   if(key==='?'){help();return;}
@@ -809,4 +901,13 @@ window.addEventListener('keydown',event=>{
 });
 
 const restored=await lastProject().catch(()=>null);
-openProject(restored??freshDemo('sensor-interface'));
+if(restored)openProject(await prepareGerberProject(restored));
+else {
+  try{
+    const example=await loadGerberExample();
+    openProject(example.project,{persist:false});
+  }catch(error){
+    openProject(freshDemo('sensor-interface'),{persist:false});
+    toast(`Example Gerber could not load. ${error.message}`);
+  }
+}

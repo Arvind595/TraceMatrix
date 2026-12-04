@@ -1,15 +1,20 @@
 import {objectId,positive} from './import-geometry.js';
 
-const restrictedDrill=/\b(?:NON[ -]?PLATED|BLIND|BURIED|MICROVIA|NPTH)\b/i;
+const nonPlated= /\b(?:NON[ _-]?PLATED|NPTH)\b/i;
+const partialDrill=/\b(?:BLIND|BURIED|MICROVIA)\b/i;
+const restrictedDrill=input=>nonPlated.test(input)||partialDrill.test(input);
+export function isNonPlatedDrill(name) {
+  return nonPlated.test(name.replace(/[_./-]/g,' '))&&/\.(?:drl|xln|exc|drill|txt)$/i.test(name);
+}
 export function nonThroughFilename(name) {
   const normalized=name.replace(/[_./-]/g,' ');
-  return restrictedDrill.test(normalized) || /\b(?:in(?:ner)?\d+)\s*(?:to\s*)?(?:in(?:ner)?\d+|back|front)\b/i.test(normalized)
+  return restrictedDrill(normalized) || /\b(?:in(?:ner)?\d+)\s*(?:to\s*)?(?:in(?:ner)?\d+|back|front)\b/i.test(normalized)
     || /\b(?:front|back)\s*(?:to\s*)?in(?:ner)?\d+\b/i.test(normalized);
 }
-export function parseDrill(text,name,layerCount) {
-  if (nonThroughFilename(name)) throw new Error('Only plated full-through drill files are supported.');
+export function parseDrill(text,name,layerCount,{nonPlated:asNonPlated=false}={}) {
+  if (nonThroughFilename(name)&&!(asNonPlated&&isNonPlatedDrill(name))) throw new Error('Only plated full-through drill files are supported.');
   const tools=new Map(), objects=[], warnings=new Set();
-  let unit, format, zeros, tool, relative=false, xx=0, yy=0, excludeTool=false, router=false, decimal=false;
+  let unit, format, zeros, tool, ended=false, relative=false, xx=0, yy=0, excludeTool=false, router=false, decimal=false;
   const namedSpan=name.match(/(?:^|[^a-z\d])L(?:ayer)?\s*(\d+)\s*[-_]\s*L(?:ayer)?\s*(\d+)(?:[^\d]|$)/i);
   if (namedSpan && (+namedSpan[1]!==1 || +namedSpan[2]!==layerCount)) throw new Error('The filename specifies a partial layer span.');
   function coordinate(raw) {
@@ -29,11 +34,11 @@ export function parseDrill(text,name,layerCount) {
       if (line.includes('FORMAT=') && line.includes('DECIMAL')) decimal=true;
       if (line.includes('ABSOLUTE')) relative=false;
       if (line.includes('FILEFUNCTION')) {
-        if (restrictedDrill.test(line)) throw new Error('The drill header identifies a non-through or non-plated file.');
+        if (partialDrill.test(line)||(!asNonPlated&&nonPlated.test(line))) throw new Error('The drill header identifies a non-through or non-plated file.');
         const span=line.match(/FILEFUNCTION,(?:PLATED|MIXEDPLATING),(\d+),(\d+)/);
         if (span && (+span[1]!==1 || +span[2]!==layerCount)) throw new Error('The drill file specifies a partial layer span for the selected stack.');
       }
-      if (line.includes('APERFUNCTION') || line.startsWith(';TYPE=')) excludeTool=restrictedDrill.test(line);
+      if (line.includes('APERFUNCTION') || line.startsWith(';TYPE=')) excludeTool=asNonPlated?partialDrill.test(line):restrictedDrill(line);
       if (/;\s*#@!\s*TD(?:\s|$)/.test(line)) excludeTool=false;
       continue;
     }
@@ -47,6 +52,7 @@ export function parseDrill(text,name,layerCount) {
       continue;
     }
     if (cmd==='M71' || cmd==='M72') { unit=cmd==='M71'?1:25.4; continue; }
+    if(cmd==='M30')ended=true;
     if (/^(M48|M95|M30|M00|%|FMAT,?[12]|VER,?\d+|G05|G5)$/.test(cmd)) { if (/^G0?5$/.test(cmd)) router=false; continue; }
     if (/^(G90|G91|ICI,(ON|OFF))$/.test(cmd)) { relative=cmd==='G91'||cmd==='ICI,ON'; continue; }
     const def=cmd.match(/^T(\d+)(?:[FS][.\d]+)*C([.\d]+)(?:[FS][.\d]+)*$/);
@@ -76,6 +82,9 @@ export function parseDrill(text,name,layerCount) {
     if (/^G0?[0123]$/.test(cmd)) continue;
     throw new Error(`Unsupported drill command ${cmd.slice(0,40)}.`);
   }
-  if (!objects.length && !warnings.size) throw new Error('No full-through drill hits were found.');
+  if (!objects.length && !warnings.size) {
+    if (!unit || !tools.size || !ended) throw new Error('No full-through drill hits were found.');
+    warnings.add(asNonPlated?'Empty non-plated drill file skipped.':'Empty plated drill file skipped.');
+  }
   return {objects,warnings:[...warnings]};
 }

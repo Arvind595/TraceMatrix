@@ -1,4 +1,5 @@
 import {icon} from './icons.js';
+import {rasterFabrication,rasterRoles} from './raster-gerber.js';
 import {symbolPreview} from './electrical.js';
 import {esc, num, button, field, numeric, selectField} from './shared.js';
 
@@ -46,7 +47,7 @@ export function sourceControls(project, state) {
     </div>`
   ).join('');
   const hasPair = references.some(t=>t.layer==='top') && references.some(t=>t.layer==='bottom');
-  const actions = photo
+  const actions = photo&&project.rasterLayers?.length?button('import-photo','Load board photos','image','btn compact'):photo
     ? `${button('import-photo','Load photos','import','btn compact')}${button('align','Align landmarks','fit','btn compact')}${button('image-adjustments','Image adjustments','sliders','btn compact')}${button('trace-photo','Auto trace','wand','btn compact')}`
     : `${button('import-gerber','Load Gerbers','import','btn compact')}${references.length?button('trace-photo','Restore reference copper','layers','btn compact'):''}`;
   const mix = photo && hasPair ? `<section class="panel-block"><h2>Photo overlay</h2>
@@ -54,15 +55,26 @@ export function sourceControls(project, state) {
         <input class="mix-slider" type="range" min="0" max="100" value="${state.mix}" id="photo-mix">
         <span class="mix-line"><span>Front</span><span>Back</span></span></label>
       <label class="check-field"><input type="checkbox" id="cycle-photos" ${checked(state.cycle)}> Cycle blend</label></section>` : '';
+  const raster=photo?`<section class="panel-block">
+      <h2>Gerber images</h2>
+      <div class="source-actions">
+        ${button('import-raster','Load Gerber images','image','btn compact')}
+        ${button('raster-demo','Open image demo','board','btn compact')}
+        ${project.rasterLayers?.length?button('raster-edit','Edit raster mask','sliders','btn compact')+
+          button('raster-analyze','Analyze images','wand','btn primary compact'):''}
+      </div>
+      ${project.rasterDirty?'<p class="source-description">Analyze again to update copper from the edited masks.</p>':''}
+    </section>`:'';
   return `<section class="panel-block"><h2>Input mode</h2>
     <div class="mode-switch" aria-label="Input mode">
       <button data-action="source-mode" data-id="photo" ${pressed(photo)}>${icon('image',15)} Photos</button>
       <button data-action="source-mode" data-id="gerber" ${pressed(!photo)}>${icon('layers',15)} Gerber</button>
     </div>
-    <p class="source-description">${photo?'Align the front and back photos, then trace visible copper.':'Import copper artwork and plated drills from a fabrication set.'}</p>
-    <div class="source-actions">${actions}</div>
+    <p class="source-description">${photo?(project.rasterLayers?.length?'Analyze the registered raster layers or edit their masks.':'Align the front and back photos, then trace visible copper.'):'Import copper artwork and plated drills from a fabrication set.'}</p>
+    <div class="source-actions">${actions}
+      ${!photo&&project.demoId==='example-gerber'?button('demo-guide','Explore example','board','btn compact'):''}</div>
     ${referenceRows?`<div class="reference-list">${referenceRows}</div>`:''}
-    </section>${mix}`;
+    </section>${raster}${mix}`;
 }
 
 export function layerControls(project, state) {
@@ -72,10 +84,18 @@ export function layerControls(project, state) {
       ${visibilityButton('layer-visible',layer,layer.visible!==false)}
     </div>`
   ).join('');
+  const fabrication=rasterFabrication(project).map(layer=>{
+    const info=rasterRoles[layer.id];
+    return `<div class="layer-row ${state.artworkFocus===layer.id?'active':''} ${layer.visible===false?'muted':''}">
+      <button type="button" class="layer-select" data-action="artwork-focus" data-id="${layer.id}" aria-pressed="${state.artworkFocus===layer.id}" title="View only ${info.name}">${swatch(info.color)}<span class="clip">${info.name}</span></button>
+      ${visibilityButton('artwork-visible',{...layer,name:info.name},layer.visible!==false)}
+    </div>`;
+  }).join('');
   const visibility = typeFilters.map(([type,label]) =>
     `<label class="check-field"><input type="checkbox" data-show-type="${type}" ${checked(!state.hiddenTypes.includes(type))}> ${label}</label>`
   ).join('');
-  return `<section class="panel-block"><h2>Copper layers</h2>${rows}</section>
+  return `<section class="panel-block"><h2>Signal layers</h2>${rows}</section>
+    ${fabrication?`<section class="panel-block"><h2>Fabrication layers</h2>${fabrication}</section>`:''}
     <section class="panel-block annotation-filter"><details ${state.filtersOpen?'open':''}><summary>Visibility and snapping</summary>
       <div class="source-options">
         ${visibility}
@@ -104,7 +124,7 @@ export function explorerRows(project, graph, state, pane) {
     const parts = project.objects.filter(o=>o.type==='component'&&matches(`${o.ref} ${o.value} ${o.kind}`,state.search.parts))
       .sort((a,b)=>a.ref.localeCompare(b.ref,undefined,{numeric:true}));
     return parts.length ? parts.map(part=>`<button class="explorer-row part-row" data-action="select-object" data-id="${esc(part.id)}">
-      ${symbolPreview(part.kind,state.resistorStyle)}<span class="part-name"><strong>${esc(part.ref)}</strong><small class="clip">${esc(part.value)}</small></span><small>${part.pins.length} pins</small></button>`).join('')
+      ${symbolPreview(part,state.resistorStyle)}<span class="part-name"><strong>${esc(part.ref)}</strong><small class="clip">${esc(part.value)}</small></span><small>${part.pins.length} pins</small></button>`).join('')
       : '<p class="subtle">No matching components.</p>';
   }
   const rows = filterNets(graph,state.search.nets);
@@ -168,7 +188,9 @@ export function properties(project, graph, state) {
     const title = obj.type==='component'?obj.ref+' · Component':obj.testPoint?'Test point':typeNames[obj.type];
     const extras = obj.type==='component'?button('pin-layout','Edit pin layout','component','btn compact'):
       ['track','pour','pad'].includes(obj.type)&&!obj.through?button('cut-area','Cut copper','pour','btn compact'):'';
-    return `<div class="properties"><h2>${esc(title)}</h2><form id="object-editor">${objectFields(project,obj,graph)}
+    const heading=`<h2>${esc(title)}</h2>`;
+    const titleContent=obj.type==='component'?`<div class="object-title">${symbolPreview(obj,state.resistorStyle)}${heading}</div>`:heading;
+    return `<div class="properties">${titleContent}<form id="object-editor">${objectFields(project,obj,graph)}
       <div class="toolbar-row"><button class="btn primary compact" type="submit">Apply</button>${extras}${button('delete','Delete','trash','btn compact danger')}</div></form></div>`;
   }
   if(template){

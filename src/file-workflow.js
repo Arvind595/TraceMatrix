@@ -3,30 +3,20 @@ import {$, blank, button, choice, esc, field, modal, numeric, opts, selectField,
 import {estimateImage, gerberTemplate, guessLayer, importGerbers, readBoardImage} from './imports.js';
 import {parseProject} from './project-file.js';
 import {assignPhotoSides} from './photo-alignment.js';
+import {defaultGerber, gerberExamples, loadGerberExample, makeGerberProject, prepareGerberProject} from './gerber-examples.js';
 
-const layerOptions = [['','Skip file'],['top','Top copper'],['inner1','Inner copper 1'],['inner2','Inner copper 2'],['bottom','Bottom copper'],['drill','Plated through drills']];
+import {artworkLayers} from './gerber-layers.js';
+import {guessRasterRole,importRasterGerbers} from './raster-gerber.js';
+
+const layerOptions = [['','Skip file'],['top','Top copper'],['inner1','Inner copper 1'],['inner2','Inner copper 2'],['bottom','Bottom copper'],['drill','Plated through drills'],...Object.entries(artworkLayers).map(([id,layer])=>[id,layer.name])];
 const photoOptions = [['top','Front'],['bottom','Back']];
 const imageExtension = /\.(png|jpe?g|webp)$/i;
 const isPhoto = file => imageExtension.test(file.name) || /^image\/(png|jpeg|webp)$/.test(file.type);
-const fixture = [
-  ['through-link-F_Cu.gtl','top'],['through-link-In1_Cu.g2','inner1'],['through-link-In2_Cu.g3','inner2'],
-  ['through-link-B_Cu.gbl','bottom'],['through-link.drl','drill'],
-];
 const cancel = button('close','Cancel');
 
 export function warningList(warnings, label='Review notes') {
   return warnings.length ? `<details class="notice"><summary>${label} (${warnings.length})</summary>
     <ul class="warning-list">${warnings.map(w=>`<li>${esc(w)}</li>`).join('')}</ul></details>` : '';
-}
-
-function makeGerberProject(name, result, asReferences) {
-  const project = {...blank(name,result.layerCount,result.width,result.height), sourceMode:'gerber'};
-  if(!asReferences){project.objects=result.objects;return project;}
-  project.templates=project.layers.filter(l=>result.objects.some(o=>o.layer===l.id)).map(l=>
-    gerberTemplate(result.objects,l.id,project.width,project.height)
-  );
-  project.objects=result.objects.filter(o=>o.type==='via');
-  return project;
 }
 
 export function wireFiles(ctx) {
@@ -37,26 +27,28 @@ export function wireFiles(ctx) {
   function pickMode() {
     modal('Import files',
       choice('import-photo','image','Board photos','Align and trace front and back PNG, JPEG or WebP files.')
+      +choice('import-raster','layers','Gerber images','Assign raster fabrication images to PCB layers.')
       +choice('import-gerber','layers','Gerber artwork','Map copper layers and add Excellon plated drills.')
       +choice('import-project','folder','TraceMatrix project','Open an editable project backup.'),cancel);
   }
 
   function picker(kind) {
     pending=[];
-    const photo=kind==='photo', gerber=kind==='gerber';
-    const title=photo?'Load board photos':gerber?'Load Gerber files':'Open a project backup';
-    const description=photo?'PNG, JPEG or WebP · Select up to two':gerber?'Copper Gerbers and plated Excellon drills':'TraceMatrix project JSON';
-    const note=gerber?'<p class="subtle">Extract archives first. Choose the copper and matching plated drill files from the same board.</p>':'';
+    const raster=kind==='raster', photo=kind==='photo', gerber=kind==='gerber';
+    const title=raster?'Load Gerber images':photo?'Load board photos':gerber?'Load Gerber files':'Open a project backup';
+    const description=raster?'PNG, JPEG or WebP · One image per fabrication layer':photo?'PNG, JPEG or WebP · Select up to two':gerber?'Gerber fabrication layers and Excellon drill files':'TraceMatrix project JSON';
+    const note=gerber?'<p class="subtle">Extract archives first. Select the artwork and matching drill files from the same board.</p>':'';
     modal(title,
       `<input hidden id="import-picker" type="file" data-kind="${kind}" ${kind==='project'?'':'multiple'}
-        ${photo?'accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"':kind==='project'?'accept=".json,application/json"':''}>
+        ${(photo||raster)?'accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"':kind==='project'?'accept=".json,application/json"':''}>
       <button type="button" class="dropzone" data-action="pick-files">${icon('import',23)}<strong>Choose files or drop them here</strong><small>${description}</small></button>${note}`,
-      cancel+(gerber?button('gerber-example','Load sample artwork','board','btn'):''));
+      cancel+(gerber?button('gerber-example','Open Example Gerber','board'):raster?button('raster-demo','Open image demo','board'):''));
   }
 
   function chooseFiles(files, kind) {
     const selected=[...files];
     if(!selected.length)return;
+    if(kind==='raster'&&selected.some(file=>!isPhoto(file)))throw new Error('Choose PNG, JPEG or WebP Gerber images.');
     if(kind==='photo' && (selected.length>2 || selected.some(file=>!isPhoto(file)))) {
       throw new Error('Select one or two PNG, JPEG or WebP images.');
     }
@@ -74,14 +66,16 @@ export function wireFiles(ctx) {
         <form id="import-options" data-kind="project"></form>`,cancel+button('import-apply','Open project','folder','btn primary'));
       return;
     }
-    const photo=kind==='photo';
+    const photo=kind==='photo',raster=kind==='raster';
     const inferredSides=photo?assignPhotoSides(selected):[];
     const name=selected[0].name.replace(/\.[^.]+$/,'').replace(/[-_.](F[._-]Cu|top|front|back)$/i,'').replace(/[_-]/g,' ');
     const inputs=selected.map((file,index)=>{
-      const assignment=photo?inferredSides[index]:guessLayer(file.name)??'';
+      const assignment=photo?inferredSides[index]:(raster?guessRasterRole(file.name):guessLayer(file.name))??'';
       return `<label class="mapping"><span>${icon('file',14)} ${esc(file.name)}</span><select name="map-${index}">${opts(photo?photoOptions:layerOptions,assignment)}</select></label>`;
     }).join('');
-    const settings=photo?
+    const settings=raster?
+      `${numeric('width','Physical image width (mm)',ctx.project().width,.01)}
+      <p class="subtle">Use images exported in the same scale and frame. For cropped images, adjust each layer’s registration in Edit raster mask.</p>`:photo?
       `${numeric('width','Physical image width (mm)',ctx.project().width,.01)}
       ${selectField('destination','Destination',[['new','New photo project'],['current','Add to current project']],'new')}
       <label class="check-field"><input type="checkbox" name="mirror" checked> Mirror the back photo into the front view</label>`:
@@ -89,8 +83,8 @@ export function wireFiles(ctx) {
       ${selectField('geometry','Import copper as',[['objects','Editable tracks, pads and pours'],['reference','Reference graphics']],'objects')}`;
     modal(photo?'Assign photo sides':'Assign fabrication layers',
       `<form id="import-options" data-kind="${kind}">${field('project-name','Project name',name||'Imported board','text','maxlength="100" required')}
-      <h3>${photo?'Board sides':'Copper and drills'}</h3>${inputs}${settings}</form>`,
-      button(photo?'import-photo':'import-gerber','Choose again')+button('import-apply','Open board','import','btn primary'));
+      <h3>${photo?'Board sides':'Artwork and drills'}</h3>${inputs}${settings}</form>`,
+      button(raster?'import-raster':photo?'import-photo':'import-gerber','Choose again')+button('import-apply','Open board','import','btn primary'));
   }
 
   function complete(project,warnings=[]) {
@@ -109,12 +103,17 @@ export function wireFiles(ctx) {
     if(!name)throw new Error('Enter a project name.');
     const isCurrent=()=>form.isConnected&&$('#modal').open;
     if(kind==='project'){
-      const project={...parseProject(await files[0].text()),id:uid()};
+      const project={...await prepareGerberProject(parseProject(await files[0].text())),id:uid()};
       if(isCurrent())complete(project);
       return;
     }
     const entries=files.map((file,index)=>({file,layer:data.get(`map-${index}`)})).filter(entry=>entry.layer);
     if(!entries.length)throw new Error('Assign at least one file to a layer.');
+    if(kind==='raster'){
+      const project=await importRasterGerbers(entries.map(({file,layer})=>({file,id:layer})),{name,width:Number(data.get('width'))});
+      if(isCurrent())complete(project);
+      return;
+    }
     if(kind==='gerber'){
       const stack=data.get('stack');
       const result=await importGerbers(entries,{layerCount:stack==='auto'?undefined:Number(stack)});
@@ -140,20 +139,22 @@ export function wireFiles(ctx) {
     complete(project);
   }
 
+  function exampleDialog(id=defaultGerber) {
+    const demo=gerberExamples[id];
+    modal(demo.name,`<p class="subtle">${esc(demo.description)}</p>
+      <form id="gerber-example-form" data-id="${id}">${selectField('geometry','Open as',
+        [['objects','Editable copper and plated drills'],['reference','Reference graphics for tracing']],'objects')}</form>`,cancel+button('open-gerber-example','Open example','board','btn primary'));
+  }
+
   async function openFixture() {
-    const currentModal=$('#modal .modal-body');
-    if(fixtureRequest===currentModal)return;
-    fixtureRequest=currentModal;
+    const form=$('#gerber-example-form');
+    if(!form || fixtureRequest===form)return;
+    fixtureRequest=form;
     try{
-      const entries=await Promise.all(fixture.map(async ([name,layer])=>{
-        const response=await fetch(new URL('../examples/gerber/'+name,import.meta.url));
-        if(!response.ok)throw new Error('Could not load '+name);
-        return {name,layer,text:await response.text()};
-      }));
-      const result=await importGerbers(entries,{layerCount:4});
-      if(currentModal?.isConnected&&$('#modal').open)complete(makeGerberProject('Four-layer through link',result,false),result.warnings);
+      const {project,warnings}=await loadGerberExample(form.dataset.id,form.elements.geometry.value==='reference');
+      if(form.isConnected&&$('#modal').open)complete(project,warnings);
     }finally{
-      if(fixtureRequest===currentModal)fixtureRequest=undefined;
+      if(fixtureRequest===form)fixtureRequest=undefined;
     }
   }
 
@@ -240,9 +241,9 @@ export function wireFiles(ctx) {
   });
 
   return {
-    import:pickMode, 'import-photo':()=>picker('photo'), 'import-gerber':()=>picker('gerber'),
+    import:pickMode, 'import-photo':()=>picker('photo'), 'import-raster':()=>picker('raster'), 'import-gerber':()=>picker('gerber'),
     'import-project':()=>picker('project'), 'pick-files':()=>$('#import-picker').click(),
-    'import-apply':applyImport, 'gerber-example':openFixture,
+    'import-apply':applyImport, 'gerber-example':exampleDialog,'open-gerber-example':openFixture,
     'trace-photo':traceDialog, 'trace-run':traceRun, 'trace-apply':traceApply,
   };
 }

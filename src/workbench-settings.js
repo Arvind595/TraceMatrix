@@ -22,6 +22,10 @@ export function savePreferences({grid,snap,gridSize,resistorStyle}) {
   }
 }
 
+export function resetPreferences() {
+  localStorage.removeItem(storageKey);
+}
+
 export function settingsPage(state) {
   const styles=[['ansi','ANSI','Zigzag resistor'],['iec','IEC','Rectangular resistor']];
   return `<div class="settings-content">
@@ -40,11 +44,16 @@ export function settingsPage(state) {
     </section>
     <section class="settings-card" aria-labelledby="settings-symbol-title">
       <h2 id="settings-symbol-title">Schematic symbols</h2>
-      <fieldset id="symbol-settings" class="symbol-settings"><legend class="subtle">Resistor style in the schematic and exports</legend>
+      <fieldset id="symbol-settings" class="symbol-settings"><legend class="subtle">Schematic symbol standard and component icons</legend>
       ${styles.map(([style,title,description])=>`<label class="symbol-option">
         <input type="radio" name="resistorStyle" value="${style}" ${state.resistorStyle===style?'checked':''}>
         ${symbolPreview('resistor',style)}<span><strong>${title}</strong><small>${description}</small></span></label>`).join('')}
       </fieldset>
+    </section>
+    <section class="settings-card" aria-labelledby="settings-storage-title">
+      <h2 id="settings-storage-title">Local storage</h2>
+      <p class="subtle">TraceMatrix saves projects and preferences in this browser.</p>
+      ${button('reset-storage','Reset local web cache','trash','btn danger')}
     </section>
   </div>`;
 }

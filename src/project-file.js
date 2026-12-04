@@ -3,6 +3,12 @@ import {photoWarp} from './photo-projection.js';
 
 // Project files contain data only. Rebuild records from their supported fields;
 // imported objects never supply DOM attributes, prototypes, or network targets.
+import {validateCustomSymbol} from './custom-symbols.js';
+
+import {artworkLayers} from './gerber-layers.js';
+import {rasterImageLimit,rasterRoles} from './raster-gerber.js';
+import {unpackMask} from './raster-masks.js';
+
 const COPPER = ['top','inner1','inner2','bottom'];
 const DEFAULT_COLORS = {top:'#d4be74',inner1:'#9a88cc',inner2:'#75a2cb',bottom:'#62afa2'};
 const ID = /^[a-z\d_.-]{1,128}$/i;
@@ -105,6 +111,7 @@ function object(o,layers) {
         const n=typeof p.number==='number'?number(p.number,'Pin number').toString():p.number;
         const pin={number:text(n,'Pin number'),...padFields(p)};
         optional(p,pin,['name','netName'],(v,k)=>text(v,k,true));
+        if(p.symbolSide!==undefined)pin.symbolSide=choice(p.symbolSide,['left','right'],'schematic pin side');
         return pin;
       });
       distinct(out.pins,'number','Pin numbers within a component');
@@ -253,13 +260,50 @@ function cleanProject(data) {
       record(o,'Mounting hole');
       const h={...xy(o),diameter:positive(o.diameter,'Hole diameter')};
       optional(o,h,['ring'],positive);
+      optional(o,h,['sourceTemplateId'],id);
       return h;
     }),
     templates:list(data.templates??[],'Templates').map(t=>template(t,ids))};
+  if(data.rasterLayers!==undefined){
+    out.rasterLayers=list(data.rasterLayers,'Raster layers',1).map(value=>{
+      record(value,'Raster layer');
+      const role=choice(value.id,Object.keys(rasterRoles),'Raster layer');
+      if(COPPER.includes(role))need(ids.includes(role),'Raster copper layer is missing from the board.');
+      const {pixelWidth,pixelHeight,mask}=value;
+      need([pixelWidth,pixelHeight].every(n=>Number.isInteger(n)&&n>0&&n<=rasterImageLimit),'Invalid raster mask dimensions.');
+      need(typeof mask==='string'&&mask.length===Math.ceil(Math.ceil(pixelWidth*pixelHeight/8)/3)*4,'Invalid raster mask size.');
+      try{unpackMask(mask,pixelWidth*pixelHeight);}catch{throw new Error('Invalid raster mask data.');}
+      const threshold=number(value.threshold,'Raster threshold');
+      need(threshold>=0&&threshold<=255,'Invalid raster threshold.');
+      return {id:role,name:text(value.name,'Raster layer name'),src:imageSrc(value.src),...xy(value),
+        width:positive(value.width,'Raster width'),height:positive(value.height,'Raster height'),
+        pixelWidth,pixelHeight,mask,threshold,invert:bool(value.invert,'Raster invert'),visible:bool(value.visible,'Raster visibility')};
+    });
+    distinct(out.rasterLayers,'id','Raster layer IDs');
+    optional(data,out,['rasterDirty'],bool);
+  }
+  if(data.artwork!==undefined){
+    out.artwork=list(data.artwork,'Artwork layers').map(layer=>{
+      record(layer,'Artwork layer');
+      const id=choice(layer.id,Object.keys(artworkLayers),'Gerber artwork layer');
+      const objects=list(layer.objects,'Artwork objects').map(o=>{
+        need(['track','pad','pour'].includes(o?.type),'Unsupported artwork object.');
+        return object(o,[id]);
+      });
+      const parsed={id,objects};
+      optional(layer,parsed,['visible'],bool);
+      return parsed;
+    });
+    distinct(out.artwork,'id','Artwork layer IDs');
+  }
   distinct(out.objects,'id','Board object IDs');
   distinct(out.objects.filter(o=>o.type==='component'),'ref','Component references');
   distinct(out.templates,'id','Template IDs');
   optional(data,out,['id','demoId'],id);
+  if(data.customSymbols!==undefined){
+    out.customSymbols=list(data.customSymbols,'Custom symbols').map(validateCustomSymbol);
+    distinct(out.customSymbols,'id','Custom symbol IDs');
+  }
   if(data.sourceMode!==undefined) out.sourceMode=choice(data.sourceMode,['photo','gerber'],'source mode');
   if(data.notes!==undefined) {
     need(typeof data.notes==='string' && data.notes.length<=12000 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(data.notes),'Notes must be plain text and at most 12,000 characters.');
@@ -290,7 +334,7 @@ async function embedImage(src,name) {
 
 export async function serializeProject(project,readImage=embedImage) {
   const out=cleanProject(project);
-  for (const t of out.templates) {
+  for (const t of [...out.templates,...(out.rasterLayers??[])]) {
     if(BUNDLED_IMAGE.test(t.src)) t.src=imageSrc(await readImage(t.src,t.name));
   }
   return JSON.stringify(out,null,2)+'\n';

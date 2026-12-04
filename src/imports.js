@@ -1,11 +1,23 @@
 import {parseGerber} from './gerber.js';
-import {parseDrill,nonThroughFilename} from './excellon.js';
+import {artworkLayers,copperColors} from './gerber-layers.js';
+import {parseDrill,nonThroughFilename,isNonPlatedDrill} from './excellon.js';
 import {LAYERS,objectId,boundsOf} from './import-geometry.js';
 export {readBoardImage,estimateImage} from './image-tracing.js';
 
 export function guessLayer(filename) {
   const name=filename.toLowerCase().split(/[\\/]/).at(-1);
-  if (nonThroughFilename(name) || /(?:solder|mask|paste|silk|legend|edge[._-]?cuts|profile|outline|fab\.)/.test(name)) return null;
+  const suffix=name.split('.').at(-1);
+  const extensions={gto:'top-silk',gbo:'bottom-silk',gts:'top-mask',gbs:'bottom-mask',
+    gtp:'top-paste',gbp:'bottom-paste',gko:'outline',gm1:'mechanical'};
+  if(Object.hasOwn(extensions,suffix))return extensions[suffix];
+  if(isNonPlatedDrill(name))return 'npth';
+  if(nonThroughFilename(name))return null;
+  if(/edge[._-]?cuts|profile|outline/.test(name))return 'outline';
+  const side=/(?:^|[_. -])(?:b[_.-]|bot|back)/.test(name)?'bottom':
+    /(?:^|[_. -])(?:f[_.-]|top|front)/.test(name)?'top':null;
+  const purpose=/silk|legend/.test(name)?'silk':/paste/.test(name)?'paste':/solder|mask/.test(name)?'mask':null;
+  if(purpose)return side?side+'-'+purpose:null;
+  if(/fab\./.test(name))return 'mechanical';
   if (/\.(drl|xln|exc|drill)$/.test(name) || /(?:^|[_ .-])(?:pth|drill)(?:[_ .-]|$)/.test(name)) return 'drill';
   if (/(?:^|[ _.-])(?:f[._-]cu|top|front|l1)(?:[ _.-]|$)/.test(name)) return 'top';
   if (/(?:^|[ _.-])(?:b[._-]cu|bot(?:tom)?|back)(?:[ _.-]|$)/.test(name)) return 'bottom';
@@ -23,10 +35,10 @@ function normalizeGeometry(o,map) {
   const [x,y]=map([o.x,o.y]); return {...o,x,y};
 }
 export async function importGerbers(files,{padding=2,layerCount:requestedLayers}={}) {
-  const layers=new Set(), all=[], warnings=[];
+  const layers=new Set(), all=[], artwork=new Map(), warnings=[];
   if (!Number.isFinite(padding)||padding<0) throw new Error('Invalid board margin.');
   for (const {layer} of files) {
-    if (layer==='drill') continue;
+    if (layer==='drill'||Object.hasOwn(artworkLayers,layer)) continue;
     if (!LAYERS.includes(layer)) throw new Error('Assign each copper file to a physical layer.');
     if (layers.has(layer)) throw new Error(`Assign a single copper artwork file to the ${layer} layer.`);
     layers.add(layer);
@@ -40,7 +52,16 @@ export async function importGerbers(files,{padding=2,layerCount:requestedLayers}
     const name=item.name ?? item.file?.name ?? item.layer;
     try {
       const text=typeof item.text==='string' ? item.text : await item.file.text();
-      if (item.layer==='drill') {
+      if (Object.hasOwn(artworkLayers,item.layer)) {
+        const id=item.layer;
+        if(!artwork.has(id))artwork.set(id,{id,visible:artworkLayers[id].visible,objects:[]});
+        const layer=artwork.get(id);
+        if(id==='npth'){
+          const parsed=parseDrill(text,name,layerCount,{nonPlated:true});
+          layer.objects.push(...parsed.objects.map(({id,x,y,diameter})=>({id,type:'pad',layer:'npth',shape:'circle',x,y,w:diameter,h:diameter})));
+          warnings.push(...parsed.warnings.map(w=>name+': '+w));
+        }else layer.objects.push(...parseGerber(text,id));
+      } else if (item.layer==='drill') {
         const parsed=parseDrill(text,name,layerCount);
         for (const o of parsed.objects) all.push(o);
         warnings.push(...parsed.warnings.map(w=>name+': '+w));
@@ -51,15 +72,23 @@ export async function importGerbers(files,{padding=2,layerCount:requestedLayers}
       }
     } catch (e) { throw new Error(name+': '+(e instanceof Error?e.message:String(e))); }
   }
-  if (!all.length) throw new Error('No copper or plated through-holes were found in the selected files.');
+  const supplemental=[...artwork.values()].flatMap(layer=>layer.objects);
+  const geometry=all.length?all:supplemental;
+  if (!geometry.length) throw new Error('No artwork or drill hits were found in the selected files.');
   let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
-  for (const o of all) {
+  // Retain the copper origin when supplementary layers are added to an existing import.
+  for (const o of geometry) {
     const [x0,y0,x1,y1]=boundsOf(o);
     minX=Math.min(minX,x0); minY=Math.min(minY,y0); maxX=Math.max(maxX,x1); maxY=Math.max(maxY,y1);
   }
   if (![minX,minY,maxX,maxY].every(Number.isFinite)) throw new Error('The files contain invalid coordinates.');
   const map=([x,y])=>[x-minX+padding,maxY-y+padding];
-  return {objects:all.map(o=>normalizeGeometry(o,map)),width:maxX-minX+2*padding,height:maxY-minY+2*padding,warnings,layerCount};
+  return {objects:all.map(o=>normalizeGeometry(o,map)),
+    artwork:Object.keys(artworkLayers).filter(id=>artwork.has(id)).map(id=>{
+      const layer=artwork.get(id);
+      return {...layer,objects:layer.objects.map(o=>normalizeGeometry(o,map))};
+    }),
+    width:maxX-minX+2*padding,height:maxY-minY+2*padding,warnings,layerCount};
 }
 export function gerberTemplate(objects,layer,width,height) {
   if (!LAYERS.includes(layer)) throw new Error('Invalid Gerber layer.');
@@ -78,7 +107,7 @@ export function gerberTemplate(objects,layer,width,height) {
     const path=o.contours.map(r=>'M'+r.map(xy).join('L')+'Z').join(' ');
     return `<path d="${path}" fill-rule="evenodd"/>`;
   });
-  const color={top:'#cf9f55',inner1:'#b99bdc',inner2:'#86a1e1',bottom:'#78bdac'}[layer];
+  const color=copperColors[layer];
   const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${n(width)}" height="${n(height)}" viewBox="0 0 ${n(width)} ${n(height)}" color="${color}" fill="${color}">${paths.join('')}</svg>`;
   return {id:objectId(),kind:'gerber',layer,name:layer+' copper artwork',src:'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg),
     x:0,y:0,width,height,mirrorX:false,opacity:0.7,sourceWidth:width,sourceHeight:height,sourceObjects};
