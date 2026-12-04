@@ -59,7 +59,7 @@ npm run build
 
 The build writes the static site to `dist/`. Both commands use Node’s standard library and require no package installation. The included workflow tests pull requests and builds and publishes pushes to `main` when GitHub Pages is configured to publish from GitHub Actions. [Pages workflow](.github/workflows/pages.yml)
 
-The **Part** picker includes all 68 supplied Deskely symbols. Search by part name or filter by category. **Settings → Schematic symbols** selects the ANSI or IEC icon family. Parts use generic PCB pads and pin numbering. Use **Edit pin layout** to match the package and compare the pin assignments against the part’s pinout. The four-terminal transformer keeps its four-terminal schematic drawing with either icon family. [Deskely symbol credit](deskely-electrical-symbols-svg/README.txt)
+The **Part** picker includes all 68 supplied Deskely symbols. Search by part name or filter by category. **Settings → Schematic symbols** selects the ANSI or IEC icon family; component previews use supplied Deskely electrical symbols where a matching asset is available, and the resistor preview follows that setting. Parts use generic PCB pads and pin numbering. Use **Edit pin layout** to match the package and compare the pin assignments against the part’s pinout. The four-terminal transformer keeps its four-terminal schematic drawing with either icon family. [Deskely symbol credit](deskely-electrical-symbols-svg/README.txt)
 
 When the Deskely SVG drawings change, regenerate their connected schematic artwork with `node scripts/compile-deskely.mjs`.
 

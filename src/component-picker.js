@@ -46,7 +46,6 @@ export function componentPicker(ctx) {
   document.addEventListener('change',event=>{
     if(event.target.id==='part-category'){category=event.target.value;renderResults();}
   });
-
   function configure(definition, custom=false) {
     if(!definition)return;
     chosen={definition,custom};
@@ -58,7 +57,7 @@ export function componentPicker(ctx) {
       ${field('ref','Reference',ctx.nextRef(prefix),'text','required maxlength="32"')}
       <div class="part-symbol" aria-hidden="true">${symbolPreview(custom?definition:id,ctx.resistorStyle())}</div></div>
       ${field('value','Value or part number',custom?name:'','text','maxlength="100"')}${count}
-      ${definition.terminals?`<p class="subtle">Generic footprint with ${definition.terminals.length} ${definition.terminals.length===1?'terminal':'terminals'}. Use Edit pin layout to match the actual package.</p>`:''}</form>`,
+      ${definition.terminals?`<p class="subtle">Generic footprint with ${definition.terminals.length} ${definition.terminals.length===1?'terminal':'terminals'}. Use Edit pin layout to match the actual package.</p>`:''}</form>
       back+button('arm-part','Place on board','component','btn primary'));
   }
 
